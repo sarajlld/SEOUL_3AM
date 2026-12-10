@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>새벽 세 시, 서울</title>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- 장소 카드의 찢어진 종이 가장자리 (종이 배경에만 씀, 글자는 그대로) -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <filter id="torn-sm" x="-5%" y="-5%" width="110%" height="110%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.08" numOctaves="3" seed="3" result="n"/>
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="7" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+  </svg>
+
+  <!-- ───── 1막: 방 안에서 깨어 있음 ───── -->
+  <section class="screen is-on" id="story">
+    <div class="story-timer" id="timer"><span class="am" id="timer-am">PM</span> <span id="timer-t">10:00</span></div>
+    <!-- 배경 두 장과 글자는 같은 16:9 무대 위에 둠: 글자 위치가 배경 그림 기준으로 고정됨 -->
+    <div class="story-stage">
+    <!-- 같은 위치·크기의 두 장: 불 켜짐(기본) → 03:00에 불 꺼짐 장을 겹쳐 보여 줌 -->
+    <img class="story-bg story-bg--on" src="assets/background/Seoul_lights_on.png" alt="" aria-hidden="true">
+    <img class="story-bg story-bg--off" src="assets/background/Seoul_lights_off.png" alt="" aria-hidden="true">
+    <!-- 배경 그림 속 고양이 (누르면 울음소리) -->
+    <button class="cat-hit" id="cat-hit" type="button" aria-label="고양이"></button>
+    <div class="story-body">
+    <p class="story-text" id="story-text"></p>
+    <div class="story-choices" id="choices" hidden>
+      <button class="btn choice" data-sit="sick">
+        <span class="c-label">아파요</span>
+      </button>
+      <button class="btn choice" data-sit="hungry">
+        <span class="c-label">출출해요</span>
+      </button>
+      <button class="btn choice" data-sit="nowhere">
+        <span class="c-label">심심해요</span>
+      </button>
+    </div>
+    </div>
+    </div>
+  </section>
+
+  <!-- ───── 2막: 꺼진 도시 (지도) ───── -->
+  <section id="mapview" hidden>
+    <div id="map"></div>
+
+    <!-- 믹스드 미디어 겹 (클릭 통과) -->
+    <div class="fx fx-paper"></div>
+    <div class="fx fx-halftone"></div>
+    <div class="fx fx-grain"></div>
+    <nav class="tabs">
+      <button class="btn" data-sit="sick">아파요</button>
+      <button class="btn" data-sit="hungry">출출해요</button>
+      <button class="btn" data-sit="nowhere">심심해요</button>
+    </nav>
+    <div class="hover-tip" id="hover-tip" hidden></div>
+
+
+    <div class="toast" id="toast" hidden></div>
+    <div class="topright">
+      <div class="counter" id="counter"></div>
+      <button class="btn locate" id="btn-locate">◎ 내 위치</button>
+    </div>
+    <div class="hud-live" id="hud-live" hidden>● LIVE · 카카오 실시간 장소</div>
+
+    <article class="card" id="card" hidden></article>
+  </section>
+
+  <!-- ───── 3막: 생존 영수증 ───── -->
+  <section class="screen" id="ending">
+    <div class="printer-slot"></div>
+    <div class="ending-col">
+      <div class="print-wrap"><div class="receipt" id="final"></div></div>
+      <div class="ending-btns">
+        <a class="btn" id="btn-way" target="_blank" rel="noopener" href="#">가는길 ↗</a>
+        <button class="btn" onclick="location.reload()">처음으로</button>
+      </div>
+    </div>
+    <p class="source">
+      데이터: 소상공인시장진흥공단 상가(상권)정보 · 서울시 응급실 위치 정보 · 서울시 공공심야약국 지정현황<br>
+      출처: 서울특별시_약국 운영시간 정보 (공공데이터포털)<br>
+      소리: 고양이 소리 "Meow" by IgnasD (OpenGameArt, CC0)<br>
+      배경음: "Relaxing Night Ambience | Copyright Free Nature Sounds" by Audio Wind (YouTube)<br>
+      장소(확대 시): Kakao Local API 실시간 · 지도: OpenFreeMap © OpenMapTiles © OpenStreetMap contributors · 경로: OSRM (FOSSGIS)
+    </p>
+  </section>
+
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
