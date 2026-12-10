@@ -147,9 +147,9 @@ function unlockAudio() {
 ["pointerdown", "keydown", "touchstart"].forEach((ev) => window.addEventListener(ev, unlockAudio, { passive: true }));
 
 const SND = {
-  chime: "assets/chime_0300.mp3",
   meow: "assets/cat_meow.mp3",
   turn: "assets/seoul3am_sounds/loops/turn_signal.wav",
+  traffic: "assets/seoul3am_sounds/traffic_day.mp3",   // 시작 애니메이션 (낮 → 밤), 한 번만
   amb: { night: "assets/seoul3am_sounds/loops/ambient_night.wav" },   // 지도 배경음 (세 탭 공통)
 };
 const UI = { tap: "assets/ui_sounds/ui_tap.mp3", pop: "assets/ui_sounds/ui_pop.mp3", close: "assets/ui_sounds/ui_close.mp3",
@@ -187,6 +187,7 @@ document.addEventListener("click", (e) => {
 
 // Web Audio: 배경음·깜빡이 반복음 (첫 화면 버튼을 누를 때 만듦)
 let actx = null, masterG = null, ambG = null, turnG = null;
+const AMB_VOL = 0.10;   // 배경음 기본 볼륨
 const bufCache = {};
 function getBuf(url) {
   if (!bufCache[url]) bufCache[url] = fetch(url).then((r) => r.arrayBuffer()).then((ab) => actx.decodeAudioData(ab));
@@ -196,8 +197,8 @@ function audioCtx() {
   if (!actx) {
     actx = new (window.AudioContext || window.webkitAudioContext)();
     masterG = actx.createGain(); masterG.gain.value = soundOn ? 1 : 0; masterG.connect(actx.destination);
-    ambG = actx.createGain(); ambG.gain.value = 0.16; ambG.connect(masterG);   // 배경음: 아주 작게
-    turnG = actx.createGain(); turnG.gain.value = 0.5; turnG.connect(masterG);
+    ambG = actx.createGain(); ambG.gain.value = AMB_VOL; ambG.connect(masterG);   // 배경음: 아주 작게
+    turnG = actx.createGain(); turnG.gain.value = 0.6; turnG.connect(masterG);   // 깜빡이: 큰 음원 기준 0.6
   }
   if (actx.state === "suspended") actx.resume();
   return actx;
@@ -228,17 +229,26 @@ async function setAmbient(names, fade = 1, inFade = 1) {
 }
 // 자동차 깜빡이 (경로 주행 중 반복)
 let turnNode = null, turnWant = false;
-async function startTurnSignal() {
+// 배경음 ducking: 주행 중에는 배경음을 40%로 줄이고(0.5초), 도착하면 원래 볼륨으로 돌아감(1초)
+function duckAmbient(on) {
   if (!actx) return;
+  const now = actx.currentTime, target = on ? AMB_VOL * 0.4 : AMB_VOL;
+  ambG.gain.cancelScheduledValues(now); ambG.gain.setValueAtTime(ambG.gain.value, now);
+  ambG.gain.linearRampToValueAtTime(target, now + (on ? 0.5 : 1));
+}
+async function startTurnSignal() {
+  if (!actx || !soundOn) return;   // 소리 꺼짐이면 깜빡이 소리도, 배경음 변화도 없음
   turnWant = true;
   const buf = await getBuf(SND.turn);
   if (!turnWant || turnNode) return;
   const src = actx.createBufferSource(); src.buffer = buf; src.loop = true;
   const g = actx.createGain(); src.connect(g).connect(turnG); src.start();
   turnNode = { src, g };
+  duckAmbient(true);
 }
 function stopTurnSignal(fade = 0) {   // fade > 0 이면 그 시간(초) 동안 줄여서 멈춤
   turnWant = false;
+  duckAmbient(false);   // 배경음은 원래 볼륨으로 (시동 중 취소·도착·영수증 모두 포함)
   if (!turnNode) return;
   const { src, g } = turnNode; turnNode = null;
   if (!fade) { try { src.stop(); } catch {} return; }
@@ -285,9 +295,17 @@ class SoundControl {
 $("cat-hit").onclick = () => oneShot(SND.meow, 0.6);   // 시작 전에는 울지 않음 (클릭은 시작으로 넘어감)   // 고양이를 누르면 울음 (이 클릭이 허용을 줌)
 setSoundOn(soundOn);
 
-// 1막 시계: PM 10:00 에서 시작해 AM 03:00 까지 약 4초 (12시간제, 자정에 AM/PM 바뀜)
-const CLOCK_FROM = 22 * 60;     // PM 10:00 (자정 기준 분)
-const CLOCK_SPAN = 300;         // AM 03:00 (다음 날 180분) 까지 300분
+// 1막 시계: PM 03:00 에서 시작해 다음 날 AM 03:00 까지 약 2.5초 (12시간제, 자정에 PM→AM). 일정한 속도, 마지막만 살짝 느려짐
+const CLOCK_FROM = 15 * 60;     // PM 03:00 (자정 기준 분)
+const CLOCK_SPAN = 720;         // 다음 날 AM 03:00 (1620분) 까지 720분
+const CLOCK_END = CLOCK_FROM + CLOCK_SPAN;
+const INTRO_MS = 2500;
+// 하늘 (시작 후 경과 시간): 낮(기본) → 0.6초 노을 → 1.2초 초저녁 → 1.8초 밤(Seoul_lights_on). 2.5초에 03:00 도착, 불 꺼짐
+const SKY_STEPS = [
+  { id: "sky-sunset", at: 600 },
+  { id: "sky-dusk", at: 1200 },
+  { id: "sky-night", at: 1800 },
+];
 const pad2 = (n) => String(n).padStart(2, "0");
 function showClock(total) {
   const t = ((total % 1440) + 1440) % 1440;
@@ -295,39 +313,103 @@ function showClock(total) {
   $("timer-am").textContent = h < 12 ? "AM" : "PM";
   $("timer-t").innerHTML = `${pad2(h % 12 === 0 ? 12 : h % 12)}<span class="colon">:</span>${pad2(m)}`;
 }
-// 배경음 (ambient_night.wav): 페이지 로드 때 바로 시도. 브라우저가 막으면 첫 입력에서 한 번만 시작
+// 배경음 (ambient_night.wav): 03:00 도착 때 시작. 브라우저가 막으면 첫 입력(pointerdown/keydown/touchstart)에서 한 번만 시작
 const INPUT_EVENTS = ["pointerdown", "keydown", "touchstart"];
-function startAmbient() {
+// gesture: 클릭으로 호출됐으면 브라우저가 소리를 허용한 상태이므로 바로 시작
+function startAmbient(gesture = false) {
   if (!soundOn) return;
   audioCtx();
-  if (actx.state === "running") { setAmbient(["night"], 0, 2); return; }
+  if (gesture || actx.state === "running") { setAmbient(["night"], 0, 1.5); return; }
   const onInput = () => {
     INPUT_EVENTS.forEach((ev) => window.removeEventListener(ev, onInput, true));
-    audioCtx(); setAmbient(["night"], 0, 2);   // 2초 페이드인
+    audioCtx(); setAmbient(["night"], 0, 1.5);   // 1.5초 페이드인
   };
   INPUT_EVENTS.forEach((ev) => window.addEventListener(ev, onInput, { capture: true, passive: true }));
 }
-// 페이지를 열면 시계가 흘러감 (처음 빠르고 끝에서 느려지는 ease-out, 약 4초). 03:00에서 멈춤
-function runClockIntro() {
-  const t0 = performance.now(), DUR = 4000;
-  const frame = (now) => {
-    const p = Math.min(1, Math.max(0, (now - t0) / DUR));
-    const eased = 1 - Math.pow(1 - p, 3);
-    showClock(CLOCK_FROM + Math.floor(CLOCK_SPAN * eased));
-    if (p < 1) { requestAnimationFrame(frame); return; }
-    // 03:00 도착: 콜론 깜빡 + 종소리 (오디오가 허용됐을 때만) + 문구 타이핑 시작
-    $("timer").classList.add("is-colon");
-    oneShot(SND.chime, 0.6);
-    playStory();
+let introRaf = 0, introDone = false, trafficNode = null, trafficStopped = false;
+// 시작 애니메이션 소리 (traffic_day.mp3): 한 번만 재생, 파일 끝에 페이드아웃이 들어 있음
+// 자동재생이 막혀 있으면 애니메이션 중 첫 클릭/키 입력 때부터 재생 (남은 애니메이션 동안)
+let trafficPending = false;
+function logAudio(tag) {
+  console.info(`[traffic] ${tag}`, {
+    audioContext: actx ? actx.state : "none",
+    hasBeenActive: navigator.userActivation ? navigator.userActivation.hasBeenActive : "n/a",
+    soundOn,
+  });
+}
+function playTraffic() {
+  audioCtx();
+  logAudio("load");
+  if (!soundOn) { console.info("[traffic] skipped: sound off (localStorage seoul3am-sound = 0)"); return; }
+  if (actx.state === "running") { startTraffic(); return; }
+  console.info("[traffic] blocked by autoplay policy: will start on first click/key during the animation");
+  trafficPending = true;
+  const onGesture = () => {
+    INPUT_EVENTS.forEach((ev) => window.removeEventListener(ev, onGesture, true));
+    if (!trafficPending || introDone) return;
+    trafficPending = false;
+    console.info("[traffic] first input during animation: starting");
+    startTraffic();
   };
-  requestAnimationFrame(frame);
+  INPUT_EVENTS.forEach((ev) => window.addEventListener(ev, onGesture, { capture: true, passive: true }));
+}
+function startTraffic() {
+  audioCtx();
+  getBuf(SND.traffic).then((buf) => {
+    if (trafficStopped) { console.info("[traffic] skipped: already arrived at 03:00"); return; }
+    const src = actx.createBufferSource(); src.buffer = buf;
+    const g = actx.createGain(); g.gain.value = 0.5;
+    src.connect(g).connect(masterG); src.start();
+    trafficNode = { src, g };
+    logAudio("started");
+  }).catch((e) => console.error("[traffic] failed:", e && e.message ? e.message : e));
+}
+// 03:00 도착 또는 건너뛰기: 아직 나고 있으면 0.5초 페이드아웃
+function stopTraffic(fade = 0.5) {
+  trafficStopped = true;
+  if (!trafficNode) return;
+  const { src, g } = trafficNode; trafficNode = null;
+  const now = actx.currentTime;
+  g.gain.cancelScheduledValues(now); g.gain.setValueAtTime(g.gain.value, now);
+  g.gain.linearRampToValueAtTime(0, now + fade); src.stop(now + fade + 0.05);
+}
+// 페이지를 열면 시계와 하늘이 함께 흐름 (약 2.5초). 03:00에서 멈춤
+function runClockIntro() {
+  const t0 = performance.now();
+  trafficStopped = false; playTraffic();
+  const frame = (now) => {
+    if (introDone) return;
+    const ms = Math.min(INTRO_MS, Math.max(0, now - t0));
+    const p = ms / INTRO_MS;
+    // 대부분 일정한 속도 + 마지막에만 살짝 느려짐 (선형 70% + ease-out 30%)
+    const f = 0.7 * p + 0.3 * (1 - Math.pow(1 - p, 2));
+    showClock(CLOCK_FROM + Math.floor(CLOCK_SPAN * f));
+    SKY_STEPS.forEach((s) => { if (ms >= s.at) $(s.id).classList.add("is-on"); });
+    if (ms < INTRO_MS) introRaf = requestAnimationFrame(frame); else arrive();
+  };
+  introRaf = requestAnimationFrame(frame);
+}
+// 03:00 도착 (자동 또는 클릭으로 건너뜀): 밤 + 콜론 깜빡 + 문구·버튼 페이드인 + 타이핑
+function arrive(fromClick = false) {
+  if (introDone) return;
+  introDone = true;
+  cancelAnimationFrame(introRaf);
+  stopTraffic(0.5);
+  showClock(CLOCK_END);
+  SKY_STEPS.forEach((s) => $(s.id).classList.add("is-on"));
+  $("timer").classList.add("is-colon");
+  document.querySelector(".story-body").classList.add("is-shown");
+  startAmbient(fromClick);   // 배경음은 03:00에 1.5초 페이드인 (막혀 있으면 첫 입력에서)
+  playStory();
+}
+// 애니메이션 중 클릭: 바로 밤 + 03:00으로 건너뛰고, 배경음도 이때 시작
+function skipIntro() {
+  if (introDone) return;
+  arrive(true);
 }
 async function playStory() {
-  // 두 배경 이미지를 미리 디코딩해 두어 전환 때 깜빡이지 않게 함
-  const bgOff = document.querySelector(".story-bg--off");
-  await Promise.all([...document.querySelectorAll(".story-bg")].map((i) => i.decode().catch(() => {})));
   // 03:00: 불 꺼진 도시로 전환
-  bgOff.classList.add("is-off");
+  document.querySelector(".story-bg--off").classList.add("is-off");
   await sleep(500);
   // 한 글자씩 타이핑
   const el = $("story-text");
@@ -341,8 +423,10 @@ async function playStory() {
   await sleep(300);
   $("choices").hidden = false;
 }
-startAmbient();
-runClockIntro();
+$("story").addEventListener("click", skipIntro);
+// 네 장 모두 미리 읽은 뒤 시작 (중간에 깜빡이지 않게)
+Promise.all([...document.querySelectorAll("#story .story-bg")].map((i) => i.decode().catch(() => {})))
+  .then(() => { if (!introDone) runClockIntro(); });
 
 /* ═════════ 지도 ═════════ */
 const map = new maplibregl.Map({
@@ -1106,7 +1190,8 @@ function drive(coords) {
   car = new maplibregl.Marker({ element: el, rotationAlignment: "map", pitchAlignment: "map" }).setLngLat(coords[0]).addTo(map);
   const seg = []; let total = 0;
   for (let i = 1; i < coords.length; i++) { const d = distance(coords[i - 1], coords[i]); seg.push(d); total += d; }
-  const dur = Math.min(12000, Math.max(5000, total * 1.5)), t0 = performance.now();   // 거리에 따라 5~12초
+  const dur = Math.min(12000, Math.max(5000, total * 1.5));   // 거리에 따라 5~12초
+  let t0 = 0;
   const step = (now) => {
     const k = Math.min(1, (now - t0) / dur);
     let want = k * total, i = 0;
@@ -1116,7 +1201,10 @@ function drive(coords) {
     if (seg[i]) car.setRotation(bearing(a, b));          // 그림의 앞이 위쪽(북)이라 진행 방향으로 돌림
     if (k < 1) drive.raf = requestAnimationFrame(step); else stopTurnSignal();
   };
+  // 출발: 주행 애니메이션 + 깜빡이 + 배경음 낮춤 (소리 꺼짐이면 배경음은 그대로)
+  t0 = performance.now();
   drive.raf = requestAnimationFrame(step);
+  if (soundOn) duckAmbient(true);
   startTurnSignal();
 }
 async function routeTo() {

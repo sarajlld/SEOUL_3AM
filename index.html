@@ -19,11 +19,15 @@
 
   <!-- ───── 1막: 방 안에서 깨어 있음 ───── -->
   <section class="screen is-on" id="story">
-    <div class="story-timer" id="timer"><span class="am" id="timer-am">PM</span> <span id="timer-t">10:00</span></div>
+    <div class="story-timer" id="timer"><span class="am" id="timer-am">PM</span> <span id="timer-t">03:00</span></div>
     <!-- 배경 두 장과 글자는 같은 16:9 무대 위에 둠: 글자 위치가 배경 그림 기준으로 고정됨 -->
     <div class="story-stage">
+    <!-- 하늘: 낮(기본) → 노을 → 초저녁 → 밤(불 켜짐, 위 줄) → 03:00에 불 꺼짐. 같은 크기·위치 -->
+    <img class="story-bg" src="assets/background/sky_1_day.jpg" alt="" aria-hidden="true">
+    <img class="story-bg sky-layer" id="sky-sunset" src="assets/background/sky_2_sunset.jpg" alt="" aria-hidden="true">
+    <img class="story-bg sky-layer" id="sky-dusk" src="assets/background/sky_3_dusk.jpg" alt="" aria-hidden="true">
     <!-- 같은 위치·크기의 두 장: 불 켜짐(기본) → 03:00에 불 꺼짐 장을 겹쳐 보여 줌 -->
-    <img class="story-bg story-bg--on" src="assets/background/Seoul_lights_on.png" alt="" aria-hidden="true">
+    <img class="story-bg story-bg--on sky-layer" id="sky-night" src="assets/background/Seoul_lights_on.png" alt="" aria-hidden="true">
     <img class="story-bg story-bg--off" src="assets/background/Seoul_lights_off.png" alt="" aria-hidden="true">
     <!-- 배경 그림 속 고양이 (누르면 울음소리) -->
     <button class="cat-hit" id="cat-hit" type="button" aria-label="고양이"></button>

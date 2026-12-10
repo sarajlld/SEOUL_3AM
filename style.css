@@ -76,6 +76,12 @@ html, body { margin: 0; height: 100%; background: #000; color: var(--fg); font-f
 /* 1막 배경: 두 장을 화면 전체에 (비율 유지, 가장자리 잘라 채움). 같은 자리에 겹쳐 두고 불 끈 장만 투명도로 드러냄 */
 .story-bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 0; pointer-events: none; user-select: none; }
 .story-bg--off { opacity: 0; transition: opacity .3s linear; }
+/* 하늘 크로스페이드: 낮 이미지가 기본, 나머지는 시계에 맞춰 천천히 겹쳐짐 */
+.sky-layer { opacity: 0; transition: opacity .4s linear; }
+.sky-layer.is-on { opacity: 1; }
+/* 03:00에 도착하면 문구·버튼 페이드인 */
+.story-body { opacity: 0; transition: opacity 1.2s linear; }
+.story-body.is-shown { opacity: 1; }
 .story-bg--off.is-off { opacity: 1; }
 .story-timer { position: absolute; z-index: 1; top: 28px; right: 28px; font-size: 96px; line-height: 1; letter-spacing: .06em;
   color: #F2F286; text-shadow: 0 2px 8px rgba(0, 0, 0, .5); }
