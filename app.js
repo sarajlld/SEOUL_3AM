@@ -940,6 +940,9 @@ async function pickSituation(key) {
     map.setLayoutProperty("foodpts", "visibility", "visible");
   } else {
     removeFoodLayer();
+    clearInterval(circleTimer); circleBusy = false;
+    removeCircles();
+    if (CIRCLE_SIT[key]) await loadCircles(key);   // 아파요·심심해요: 출출해요와 같은 방식의 원형 점
   }
 
   clearInterval(closingTimer);
@@ -948,6 +951,7 @@ async function pickSituation(key) {
   let i = 0;
   setTimeout(() => {
     if (situation === "hungry") startFoodClosing();
+    else if (CIRCLE_SIT[situation]) startCircleClosing();
     closingTimer = setInterval(() => {
       const now = performance.now(), FADE_MS = 1600;   // 한 장소가 꺼지고 완전히 사라지기까지 1.6초
       for (let k = 0; k < step && i < closing.length; k++, i++) { closing[i]._closed = true; closing[i]._t0 = now; }
@@ -958,7 +962,7 @@ async function pickSituation(key) {
         if (f._fade >= 1) f._gone = true; else fading++;
       }
       render();
-      if (i >= closing.length && fading === 0 && !foodBusy) {
+      if (i >= closing.length && fading === 0 && !foodBusy && !circleBusy) {
         clearInterval(closingTimer);
         const open = visible.filter((f) => stateOf(f) === "open").length;
         if (situation === "hungry") {
@@ -1016,6 +1020,53 @@ function startFoodClosing() {
   foodTimer = setInterval(() => {
     for (let k = 0; k < chunk && j < n; k++, j++) map.setFeatureState({ source: "foodpts", id: order[j] }, { off: true });
     if (j >= n) { clearInterval(foodTimer); setTimeout(() => { removeFoodLayer(); foodBusy = false; }, 1600); }   // 페이드가 끝난 뒤 레이어 제거
+  }, 100);
+}
+
+// 아파요·심심해요 원형 점: 출출해요(food)와 같은 방식 (같은 크기·색 규칙·페이드 1.6초·25번 나눠 끔).
+// 점 색 = 그 장소 카테고리 아이콘 색 (cats의 아이콘 이름 → curHex). 출출해요 함수는 그대로 둠
+const CIRCLE_SIT = {
+  sick: { file: "data/sick_circles.json", pfx: "sickpts" },
+  nowhere: { file: "data/bored_circles.json", pfx: "boredpts" },
+};
+const circleData = {};
+let circleBusy = false, circleTimer = null;
+function removeCircleLayer(pfx) {
+  if (map.getLayer(pfx)) map.removeLayer(pfx);
+  if (map.getSource(pfx)) map.removeSource(pfx);
+}
+function removeCircles() {
+  Object.values(CIRCLE_SIT).forEach((c) => removeCircleLayer(c.pfx));
+}
+async function loadCircles(key) {
+  const c = CIRCLE_SIT[key];
+  if (!circleData[key]) circleData[key] = await fetch(c.file).then((r) => r.json());
+  const d = circleData[key];
+  if (map.getSource(c.pfx)) return;
+  map.addSource(c.pfx, { type: "geojson", data: fc([]), promoteId: "i" });
+  map.addLayer({ id: c.pfx, type: "circle", source: c.pfx, layout: { visibility: "visible" },
+    paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 0.8, 13, 1.6, 15, 2.6, 17, 4],
+             "circle-color": ["get", "col"],
+             "circle-opacity": ["case", ["boolean", ["feature-state", "off"], false], 0, 0.5],
+             "circle-opacity-transition": { duration: 1600 } } });
+  const colOf = d.cats.map((n) => curHex(n) || "#FFFFFF");
+  map.getSource(c.pfx).setData(fc(d.items.map((it, i) => ({ type: "Feature", id: i,
+    geometry: { type: "Point", coordinates: [it[0], it[1]] }, properties: { i, col: colOf[it[2]] } }))));
+}
+// 03:00 소등: 원형 점을 무작위 순서로 25번에 나눠 끔 (출출해요 startFoodClosing 과 같은 방식)
+function startCircleClosing() {
+  const c = CIRCLE_SIT[situation], src = c.pfx;
+  clearInterval(circleTimer);
+  if (!map.getSource(src)) return;
+  map.removeFeatureState({ source: src });
+  const n = circleData[situation].items.length;
+  const order = Array.from({ length: n }, (_, i) => i).sort(() => Math.random() - 0.5);
+  const chunk = Math.ceil(n / 25);
+  let j = 0;
+  circleBusy = n > 0;
+  circleTimer = setInterval(() => {
+    for (let k = 0; k < chunk && j < n; k++, j++) map.setFeatureState({ source: src, id: order[j] }, { off: true });
+    if (j >= n) { clearInterval(circleTimer); setTimeout(() => { removeCircleLayer(src); circleBusy = false; }, 1600); }   // 페이드가 끝난 뒤 레이어 제거
   }, 100);
 }
 
