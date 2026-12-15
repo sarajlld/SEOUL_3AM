@@ -148,7 +148,6 @@ function unlockAudio() {
 
 const SND = {
   meow: "assets/cat_meow.mp3",
-  turn: "assets/seoul3am_sounds/loops/turn_signal.wav",
   traffic: "assets/seoul3am_sounds/traffic_day.mp3",   // 시작 애니메이션 (낮 → 밤), 한 번만
   amb: { night: "assets/seoul3am_sounds/loops/ambient_night.wav" },   // 지도 배경음 (세 탭 공통)
 };
@@ -186,7 +185,7 @@ document.addEventListener("click", (e) => {
 }, true);
 
 // Web Audio: 배경음·깜빡이 반복음 (첫 화면 버튼을 누를 때 만듦)
-let actx = null, masterG = null, ambG = null, turnG = null;
+let actx = null, masterG = null, ambG = null;
 const AMB_VOL = 0.10;   // 배경음 기본 볼륨
 const bufCache = {};
 function getBuf(url) {
@@ -198,7 +197,6 @@ function audioCtx() {
     actx = new (window.AudioContext || window.webkitAudioContext)();
     masterG = actx.createGain(); masterG.gain.value = soundOn ? 1 : 0; masterG.connect(actx.destination);
     ambG = actx.createGain(); ambG.gain.value = AMB_VOL; ambG.connect(masterG);   // 배경음: 아주 작게
-    turnG = actx.createGain(); turnG.gain.value = 0.6; turnG.connect(masterG);   // 깜빡이: 큰 음원 기준 0.6
   }
   if (actx.state === "suspended") actx.resume();
   return actx;
@@ -227,34 +225,50 @@ async function setAmbient(names, fade = 1, inFade = 1) {
     ambNodes.push({ src, g });
   }
 }
-// 자동차 깜빡이 (경로 주행 중 반복)
-let turnNode = null, turnWant = false;
-// 배경음 ducking: 주행 중에는 배경음을 40%로 줄이고(0.5초), 도착하면 원래 볼륨으로 돌아감(1초)
-function duckAmbient(on) {
-  if (!actx) return;
-  const now = actx.currentTime, target = on ? AMB_VOL * 0.4 : AMB_VOL;
-  ambG.gain.cancelScheduledValues(now); ambG.gain.setValueAtTime(ambG.gain.value, now);
-  ambG.gain.linearRampToValueAtTime(target, now + (on ? 0.5 : 1));
+// 자동차 소리: 출발할 때 001 한 번 → 끝나면 002 반복(주행 중). 원래 파일 볼륨 그대로 (masterG에만 연결). 배경음은 건드리지 않음
+const CAR_SND = { first: "assets/seoul3am_sounds/001.mp3", loop: "assets/seoul3am_sounds/002.mp3" };
+let carRun = null;   // 지금 나는 자동차 소리 한 묶음 { g, firstSrc, loopSrc, firstDone, driving, stopped }
+function playCarStart() {
+  stopCarSound(0);
+  if (!soundOn) return;
+  audioCtx();
+  const run = { g: actx.createGain(), firstSrc: null, loopSrc: null, firstDone: false, driving: false, stopped: false };
+  run.g.connect(masterG);
+  carRun = run;
+  getBuf(CAR_SND.loop).catch(() => {});   // 002는 미리 읽어 둠 (주행 시작 때 끊기지 않게)
+  getBuf(CAR_SND.first).then((buf) => {
+    if (carRun !== run || run.stopped) return;
+    const src = actx.createBufferSource(); src.buffer = buf; src.connect(run.g);
+    src.onended = () => {
+      if (carRun !== run || run.stopped) return;
+      run.firstDone = true; run.firstSrc = null;
+      if (run.driving) startCarLoop(run);
+    };
+    src.start(); run.firstSrc = src;
+  });
 }
-async function startTurnSignal() {
-  if (!actx || !soundOn) return;   // 소리 꺼짐이면 깜빡이 소리도, 배경음 변화도 없음
-  turnWant = true;
-  const buf = await getBuf(SND.turn);
-  if (!turnWant || turnNode) return;
-  const src = actx.createBufferSource(); src.buffer = buf; src.loop = true;
-  const g = actx.createGain(); src.connect(g).connect(turnG); src.start();
-  turnNode = { src, g };
-  duckAmbient(true);
+function startCarLoop(run) {
+  if (run.loopSrc || run.stopped) return;
+  getBuf(CAR_SND.loop).then((buf) => {
+    if (carRun !== run || run.stopped || run.loopSrc) return;
+    const src = actx.createBufferSource(); src.buffer = buf; src.loop = true; src.connect(run.g);
+    src.start(); run.loopSrc = src;
+  });
 }
-function stopTurnSignal(fade = 0) {   // fade > 0 이면 그 시간(초) 동안 줄여서 멈춤
-  turnWant = false;
-  duckAmbient(false);   // 배경음은 원래 볼륨으로 (시동 중 취소·도착·영수증 모두 포함)
-  if (!turnNode) return;
-  const { src, g } = turnNode; turnNode = null;
-  if (!fade) { try { src.stop(); } catch {} return; }
+function beginDriving() {   // 차가 출발: 001이 끝났으면 바로 002 반복 시작
+  if (!carRun) return;
+  carRun.driving = true;
+  if (carRun.firstDone) startCarLoop(carRun);
+}
+function stopCarSound(fade = 0) {   // 도착·경로 지움·다른 장소 선택 = 두 소리 모두 멈춤 (fade초 동안 줄여서)
+  const run = carRun;
+  carRun = null;
+  if (!run) return;
+  run.stopped = true;
   const now = actx.currentTime;
-  g.gain.cancelScheduledValues(now); g.gain.setValueAtTime(g.gain.value, now);
-  g.gain.linearRampToValueAtTime(0, now + fade); src.stop(now + fade + 0.05);
+  run.g.gain.cancelScheduledValues(now); run.g.gain.setValueAtTime(run.g.gain.value, now);
+  run.g.gain.linearRampToValueAtTime(0, now + fade);
+  for (const src of [run.firstSrc, run.loopSrc]) if (src) { try { src.onended = null; src.stop(now + fade + 0.05); } catch {} }
 }
 // 소리 켜기/끄기 (선택은 기억). 버튼은 두 곳: 첫 화면(고정) · 지도 확대/축소 줄 맨 아래
 let soundIconsOk = false;
@@ -1124,6 +1138,7 @@ function rrow(k, v, cls = "") {
 }
 
 function openCard(f) {
+  stopCarSound(0.3);   // 다른 장소를 누르면 자동차 소리 멈춤
   selected = f;
   map.getSource("sel")?.setData(fc(f.properties.cat === "convenience" ? [f] : []));   // 편의점이면 강조 링
   const p = f.properties, c = CATS[p.cat], st = stateOf(f);
@@ -1215,7 +1230,7 @@ function clearRoute() {
   if (map.getSource("route")) map.getSource("route").setData(fc([]));
   if (car) { car.remove(); car = null; }
   cancelAnimationFrame(drive.raf);
-  stopTurnSignal();
+  stopCarSound(0.3);
 }
 
 /* 경로를 따라 출발지 → 목적지로 달리는 자동차: 상황마다 다른 그림 (크기·움직임은 같음) */
@@ -1235,7 +1250,7 @@ function bearing(a, b) {
 function drive(coords) {
   if (car) car.remove();
   cancelAnimationFrame(drive.raf);
-  stopTurnSignal();
+  playCarStart();   // 자동차가 움직이기 시작하는 순간: 001 한 번 → 끝나면 002 반복
   const el = document.createElement("img");
   el.src = CAR_IMG[situation] || CAR_IMG.sick; el.className = "car"; el.alt = "";   // 상황마다 다른 자동차 그림 (색 필터 없음)
   car = new maplibregl.Marker({ element: el, rotationAlignment: "map", pitchAlignment: "map" }).setLngLat(coords[0]).addTo(map);
@@ -1250,18 +1265,17 @@ function drive(coords) {
     const a = coords[i], b = coords[i + 1] || a, f = seg[i] ? want / seg[i] : 0;
     car.setLngLat([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
     if (seg[i]) car.setRotation(bearing(a, b));          // 그림의 앞이 위쪽(북)이라 진행 방향으로 돌림
-    if (k < 1) drive.raf = requestAnimationFrame(step); else stopTurnSignal();
+    if (k < 1) drive.raf = requestAnimationFrame(step); else stopCarSound(0.3);   // 도착: 두 소리 멈춤
   };
-  // 출발: 주행 애니메이션 + 깜빡이 + 배경음 낮춤 (소리 꺼짐이면 배경음은 그대로)
+  // 출발: 주행 애니메이션 + 자동차 소리(002 반복) + 배경음 낮춤 (소리 꺼짐이면 배경음은 그대로)
   t0 = performance.now();
   drive.raf = requestAnimationFrame(step);
-  if (soundOn) duckAmbient(true);
-  startTurnSignal();
+  beginDriving();
 }
 async function routeTo() {
   if (!selected) return;
   closeCard();                                 // 카드를 닫고 지도와 경로만 보이게
-  if (!myPos) { try { await locate(); } catch { return; } }
+  if (!myPos) { try { await locate(); } catch { stopCarSound(0.3); return; } }
   toast("경로를 찾는 중…", 10000);
   const to = selected.geometry.coordinates;
   try {
@@ -1272,7 +1286,7 @@ async function routeTo() {
     map.fitBounds(b, { padding: 100 });
     toast(`차로 약 ${Math.max(1, Math.round(r.duration / 60))}분 · ${fmt(r.distance)}`, 6000);
     drive(r.geometry.coordinates);
-  } catch { toast("경로를 불러오지 못했어요. 카카오지도를 이용해 주세요", 5000); }
+  } catch { stopCarSound(0.3); toast("경로를 불러오지 못했어요. 카카오지도를 이용해 주세요", 5000); }
 }
 
 /* ═════════ 3막: 생존 영수증 ═════════ */
@@ -1280,7 +1294,7 @@ const receiptSound = new Audio("assets/receipt.mp3");
 receiptSound.preload = "auto";
 function chooseHere() {
   // 영수증으로 넘어가면 배경음과 깜빡이는 0.5초 동안 줄어들어 멈추고, 영수증 출력 소리만 남음
-  setAmbient([], 0.5); stopTurnSignal(0.5);
+  setAmbient([], 0.5); stopCarSound(0.5);
   printReceipt(selected);
 }
 
