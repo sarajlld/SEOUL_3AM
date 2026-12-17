@@ -86,6 +86,10 @@ html, body { margin: 0; height: 100%; background: #000; color: var(--fg); font-f
 .story-body { opacity: 0; transition: opacity 1.2s linear; }
 .story-body.is-shown { opacity: 1; }
 .story-bg--off.is-off { opacity: 1; }
+/* 밤 창문 하나: 그림의 켜진 창문만 잘라서(clip-path) 불 꺼진 그림 위에 남김. --win-clip 은 app.js 가 정함 */
+.story-window { position: absolute; inset: 0; z-index: 0; pointer-events: none; background: url("assets/background/Seoul_lights_on.png") center / cover no-repeat; clip-path: var(--win-clip, inset(100% 100% 100% 100%)); }
+.story-window.breathe { animation: window-breathe 1.5s ease-in-out 1; }
+@keyframes window-breathe { 0%, 100% { filter: brightness(1); } 50% { filter: brightness(1.5); } }
 .story-timer { position: absolute; z-index: 1; top: 28px; right: 28px; font-size: 96px; line-height: 1; letter-spacing: .06em;
   color: #F2F286; text-shadow: 0 2px 8px rgba(0, 0, 0, .5); }
 .story-timer .am { font-size: 28px; letter-spacing: .05em; margin-left: .1em; white-space: nowrap; }   /* 숫자 오른쪽 바로 옆, 크기 70% (글자 40px → 28px) */

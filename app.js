@@ -343,7 +343,21 @@ const SKY_STEPS = [
   { id: "sky-sunset", at: 600 },
   { id: "sky-dusk", at: 1200 },
   { id: "sky-night", at: 1800 },
+  { id: "sky-window", at: 1800 },   // 밤 창문 하나 (sky-night과 같이 켜짐)
 ];
+// 밤 창문 하나: 불 꺼진 뒤에도 이 창문만 켜져 남음. 그림 속 실제 창문 (무대 기준 %, clip inset: 위·오른쪽·아래·왼쪽)
+// 후보 10개 중 페이지를 열 때마다 하나를 고르고, 그 방문 동안은 그대로
+const WINDOW_SPOTS = [
+  [85.76, 82.166, 13.284, 17.175], [89.373, 91.622, 9.564, 7.72], [86.61, 89.707, 12.327, 9.635],
+  [86.716, 75.404, 12.115, 23.998], [84.06, 73.19, 14.878, 26.272], [88.842, 82.765, 9.989, 16.637],
+  [83.741, 91.083, 15.303, 8.139], [86.716, 71.035, 12.009, 28.306], [84.803, 53.68, 14.24, 45.601],
+  [83.634, 49.013, 15.409, 50.449],
+];
+function pickWindow(el) {
+  const [t, r, b, l] = WINDOW_SPOTS[Math.floor(Math.random() * WINDOW_SPOTS.length)];
+  el.style.setProperty("--win-clip", `inset(${t}% ${r}% ${b}% ${l}%)`);
+}
+pickWindow($("sky-window"));
 const pad2 = (n) => String(n).padStart(2, "0");
 function showClock(total) {
   const t = ((total % 1440) + 1440) % 1440;
@@ -531,6 +545,9 @@ async function playStory() {
   await fadeScene(s2);
   if (storySkip) return;
   // 3번: 두 줄 타이핑 → 1초 → 두 줄 함께 페이드아웃 (남기지 않음)
+  // 장면 3: 창문 불빛이 은은하게 한 번 밝아졌다가 돌아옴 (1.5초)
+  const win = $("sky-window");
+  win.classList.remove("breathe"); void win.offsetWidth; win.classList.add("breathe");
   const s3 = newScene();
   await typeScene(s3, STORY_SCENES[2]);
   if (storySkip) return;
