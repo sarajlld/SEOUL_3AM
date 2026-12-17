@@ -64,14 +64,25 @@ python3 scripts/build_data.py
 - 영수증 점선: `style.css`의 `--dots`
 - 글꼴: Galmuri9 (assets/fonts, 모든 글자), Libre Barcode 39 (바코드)
 
-## 출처
+## 출처 / Credits
 
-- 데이터: 소상공인시장진흥공단 상가(상권)정보, 서울시 휴게음식점 인허가 정보, 서울시 응급실 위치 정보, 서울시 공공심야약국 지정현황
+제작: 사라 (JALILVAND SARA)
+
+- 데이터: 소상공인시장진흥공단 상가(상권)정보, 서울특별시 약국 운영시간 정보 (공공데이터포털), 서울시 응급실 위치 정보, 서울시 공공심야약국 지정현황, Kakao Local API
+- 서울시 휴게음식점 인허가 정보 (서울 열린데이터광장)
 - 서울 경계: southkorea/seoul-maps (통계청 2013)
-- 지도: OpenFreeMap, © OpenMapTiles, © OpenStreetMap contributors
-- 도보 경로: OSRM (routing.openstreetmap.de, FOSSGIS)
-- 고양이 소리: "Meow" by IgnasD (OpenGameArt, CC0)
-- 배경음: "Relaxing Night Ambience | Copyright Free Nature Sounds" by Audio Wind (YouTube)
+- 지도: MapLibre GL JS, OpenFreeMap © OpenMapTiles © OpenStreetMap contributors
+- 도보 경로: OSRM (FOSSGIS)
+- 라이브러리: qrcodejs (MIT)
+- 글꼴: Galmuri9 by Minseo Lee (quiple), SIL Open Font License 1.1
+- 배경음: "Relaxing Night Ambience | Copyright Free Nature Sounds" — Audio Wind (YouTube)
+- 자동차 소리 (001, 002): TheTravelGuyz (YouTube)
+- 시작 화면 교통 소리: AudioKid - Sound FX Library (YouTube)
+- 영수증 출력 소리: pjeehoon (YouTube)
+- 타자 소리: InShot 앱 효과음
+- 고양이 소리: 직접 녹음 (제작자)
+- 이미지: 하늘·밤 배경, 밥그릇, 종이 질감 — ChatGPT로 생성 / 고양이 캐릭터, 자동차, 픽셀 아이콘, 일부 효과음(UI·상황 버튼) — Claude (Anthropic)로 제작
+- 코드: Claude Code (Anthropic)의 도움을 받아 작성
 
 ## 카카오 실시간 장소
 

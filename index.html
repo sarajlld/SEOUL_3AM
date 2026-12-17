@@ -1,9 +1,56 @@
 <!DOCTYPE html>
+<!--
+  새벽 세 시, 서울
+  제작: 사라 (JALILVAND SARA)
+
+  [데이터]
+  - 소상공인시장진흥공단 상가(상권)정보
+  - 서울특별시 약국 운영시간 정보 (공공데이터포털)
+  - 서울시 응급실 위치 정보
+  - 서울시 공공심야약국 지정현황
+  - Kakao Local API
+
+  [지도·경로·라이브러리]
+  - 지도: MapLibre GL JS, OpenFreeMap © OpenMapTiles © OpenStreetMap contributors
+  - 경로: OSRM (FOSSGIS)
+  - 라이브러리: qrcodejs (MIT)
+
+  [글꼴]
+  - Galmuri9 by Minseo Lee (quiple), SIL Open Font License 1.1
+
+  [소리]
+  - 배경음: "Relaxing Night Ambience | Copyright Free Nature Sounds" — Audio Wind (YouTube)
+  - 자동차 소리 (001, 002): TheTravelGuyz (YouTube)
+  - 시작 화면 교통 소리: AudioKid - Sound FX Library (YouTube)
+  - 영수증 출력 소리: pjeehoon (YouTube)
+  - 타자 소리: InShot 앱 효과음
+  - 고양이 소리: 직접 녹음 (제작자)
+
+  [이미지]
+  - 하늘·밤 배경, 밥그릇, 종이 질감: ChatGPT로 생성
+  - 고양이 캐릭터, 자동차, 픽셀 아이콘, 일부 효과음(UI·상황 버튼): Claude (Anthropic)로 제작
+
+  [코드]
+  - Claude Code (Anthropic)의 도움을 받아 작성
+-->
 <html lang="ko">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>새벽 세 시, 서울</title>
+  <meta name="description" content="새벽 3시, 서울에서 아직 문을 연 곳만 보여 주는 인터랙티브 지도. 아플 때·출출할 때·심심할 때, 실제 영업시간 데이터로 잠든 도시를 따라가 보세요.">
+  <meta name="keywords" content="새벽 세 시, 서울, 심야, 24시, 인터랙티브 지도, 데이터 시각화, 공공데이터, UX">
+  <meta name="author" content="사라 (JALILVAND SARA)">
+  <meta name="theme-color" content="#0c246c">
+  <link rel="canonical" href="https://sarajlld.github.io/SEOUL_3AM/">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <meta property="og:title" content="새벽 세 시, 서울">
+  <meta property="og:description" content="새벽 3시, 서울에서 아직 문을 연 곳만 보여 주는 인터랙티브 지도. 아플 때·출출할 때·심심할 때, 실제 영업시간 데이터로 잠든 도시를 따라가 보세요.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://sarajlld.github.io/SEOUL_3AM/">
+  <meta property="og:image" content="https://sarajlld.github.io/SEOUL_3AM/thumbnail.jpg">
+  <meta property="og:locale" content="ko_KR">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="stylesheet" href="style.css">
@@ -19,7 +66,7 @@
 
   <!-- ───── 1막: 방 안에서 깨어 있음 ───── -->
   <section class="screen is-on" id="story">
-    <div class="story-timer" id="timer"><span class="am" id="timer-am">PM</span> <span id="timer-t">03:00</span></div>
+    <div class="story-timer" id="timer"><span id="timer-t"><span class="d">0</span><span class="d">3</span><span class="colon">:</span><span class="d">0</span><span class="d">0</span></span><span class="am" id="timer-am">PM</span></div>
     <!-- 배경 두 장과 글자는 같은 16:9 무대 위에 둠: 글자 위치가 배경 그림 기준으로 고정됨 -->
     <div class="story-stage">
     <!-- 하늘: 낮(기본) → 노을 → 초저녁 → 밤(불 켜짐, 위 줄) → 03:00에 불 꺼짐. 같은 크기·위치 -->
@@ -31,6 +78,22 @@
     <img class="story-bg story-bg--off" src="assets/background/Seoul_lights_off.png" alt="" aria-hidden="true">
     <!-- 배경 그림 속 고양이 (누르면 울음소리) -->
     <button class="cat-hit" id="cat-hit" type="button" aria-label="고양이"></button>
+    <!-- 고양이 말풍선 (8비트 픽셀, SVG 사각형으로 그림): 누르면 고양이를 누른 것과 같이 야옹 -->
+    <button class="cat-bubble" id="cat-bubble" type="button" aria-label="야옹 말풍선">
+      <svg viewBox="0 0 60 34" shape-rendering="crispEdges" aria-hidden="true">
+        <g fill="#000">
+          <rect x="1" y="0" width="58" height="30"/><rect x="0" y="1" width="60" height="28"/>
+          <rect x="6" y="30" width="8" height="1"/><rect x="6" y="31" width="6" height="1"/>
+          <rect x="6" y="32" width="4" height="1"/><rect x="6" y="33" width="2" height="1"/>
+        </g>
+        <g fill="#fff">
+          <rect x="2" y="1" width="56" height="28"/><rect x="1" y="2" width="58" height="26"/>
+          <rect x="7" y="29" width="5" height="1"/><rect x="7" y="30" width="5" height="1"/>
+          <rect x="7" y="31" width="3" height="1"/><rect x="7" y="32" width="1" height="1"/>
+        </g>
+      </svg>
+      <span>야옹</span>
+    </button>
     <div class="story-body">
     <p class="story-text" id="story-text"></p>
     <div class="story-choices" id="choices" hidden>
@@ -60,6 +123,7 @@
       <button class="btn" data-sit="sick">아파요</button>
       <button class="btn" data-sit="hungry">출출해요</button>
       <button class="btn" data-sit="nowhere">심심해요</button>
+      <button class="btn" id="btn-cat-scene" type="button">냥이 밥</button>
     </nav>
     <div class="hover-tip" id="hover-tip" hidden></div>
 
@@ -87,8 +151,6 @@
     <p class="source">
       데이터: 소상공인시장진흥공단 상가(상권)정보 · 서울시 응급실 위치 정보 · 서울시 공공심야약국 지정현황<br>
       출처: 서울특별시_약국 운영시간 정보 (공공데이터포털)<br>
-      소리: 고양이 소리 "Meow" by IgnasD (OpenGameArt, CC0)<br>
-      배경음: "Relaxing Night Ambience | Copyright Free Nature Sounds" by Audio Wind (YouTube)<br>
       장소(확대 시): Kakao Local API 실시간 · 지도: OpenFreeMap © OpenMapTiles © OpenStreetMap contributors · 경로: OSRM (FOSSGIS)
     </p>
   </section>

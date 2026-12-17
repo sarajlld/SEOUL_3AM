@@ -104,12 +104,21 @@ const SITUATIONS = {
   nowhere: { label: "심심할 때", cats: ["pc", "sauna", "comic", "study", "karaoke", "billiards", "bowling", "boardgame", "arcade", "golf"], colors: {} },
 };
 
-const STORY_TEXT = "서울이 다 잠든 새벽이에요.\n무슨 일 있어요?";
+// 고양이가 들려주는 이야기: 한 장면 = 여러 줄 (줄마다 따로 타이핑). 장면 1~3은 사라지고, 장면 4만 남음
+const STORY_SCENES = [
+  ["나는 이 지붕 위에 사는 고양이다."],
+  ["새벽이 되면,", "서울의 불빛이 하나둘 꺼진다."],
+  ["그런데 오늘은…", "아직 잠들지 않은 사람이 있다."],
+  ["무슨 일일까?"],
+];
 
 // 카테고리마다 지도 핀의 그림과 색
 
 /* ───────── 상태 ───────── */
 let places = [], visible = [], situation = null, closingTimer = null;
+let closingToken = 0;      // 탭을 바꿀 때마다 올라감: 이전 탭의 소등 타이머는 이 번호가 다르면 아무것도 하지 않음
+let closingActive = false;
+let sceneActive = false, sceneToken = 0, sceneEls = [], sceneTimers = [], sceneRaf = 0;   // 냥이 출출해요 장면 상태 (showScreen에서 쓰므로 맨 위에 둠) // 아파요·심심해요 원형 점 소등 중 (끝나야 실시간 장소를 다시 불러옴)
 let myPos = null, myMarker = null, selected = null;
 let seoulBoundary = null, seoulFade = null, meta = { total_stores: 0 };
 
@@ -121,7 +130,9 @@ const gu = (f) => (f.properties.addr || "").split(" ")[1] || "서울";
 function showScreen(id) {
   document.querySelectorAll(".screen").forEach((s) => s.classList.toggle("is-on", s.id === id));
   $("mapview").hidden = id !== "mapview";
+  if (id !== "mapview") cancelCatScene();   // 시작·영수증 화면에서는 장면이 나오지 않음
   if (id === "mapview") { map.resize(); $("mapview").classList.remove("is-revealed"); requestAnimationFrame(() => $("mapview").classList.add("is-revealed")); }
+  if (id === "mapview" && !introCatDone) { clearTimeout(runnerTimer); spawnIntroCat(); }   // 지도가 처음 열리는 순간 바로 시작 (한 번만)
 }
 
 // 세 가지 상황 모두 켜 둠 ('심심할 때'도 포함)
@@ -147,7 +158,6 @@ function unlockAudio() {
 ["pointerdown", "keydown", "touchstart"].forEach((ev) => window.addEventListener(ev, unlockAudio, { passive: true }));
 
 const SND = {
-  meow: "assets/cat_meow.mp3",
   traffic: "assets/seoul3am_sounds/traffic_day.mp3",   // 시작 애니메이션 (낮 → 밤), 한 번만
   amb: { night: "assets/seoul3am_sounds/loops/ambient_night.wav" },   // 지도 배경음 (세 탭 공통)
 };
@@ -227,25 +237,28 @@ async function setAmbient(names, fade = 1, inFade = 1) {
 }
 // 자동차 소리: 출발할 때 001 한 번 → 끝나면 002 반복(주행 중). 원래 파일 볼륨 그대로 (masterG에만 연결). 배경음은 건드리지 않음
 const CAR_SND = { first: "assets/seoul3am_sounds/001.mp3", loop: "assets/seoul3am_sounds/002.mp3" };
-let carRun = null;   // 지금 나는 자동차 소리 한 묶음 { g, firstSrc, loopSrc, firstDone, driving, stopped }
-function playCarStart() {
+let carRun = null;   // 지금 나는 출발 소리 한 묶음 { g, firstSrc, loopSrc, timer, stopped }
+// 출발 소리: 001 한 번 → 끝나는 순간 002 반복 시작 + go() (자동차 출발). 소리 꺼짐이면 1초 뒤 go()
+function playCarStart(go) {
   stopCarSound(0);
-  if (!soundOn) return;
-  audioCtx();
-  const run = { g: actx.createGain(), firstSrc: null, loopSrc: null, firstDone: false, driving: false, stopped: false };
-  run.g.connect(masterG);
+  const run = { g: null, firstSrc: null, loopSrc: null, timer: 0, stopped: false };
   carRun = run;
-  getBuf(CAR_SND.loop).catch(() => {});   // 002는 미리 읽어 둠 (주행 시작 때 끊기지 않게)
+  const startNow = () => { if (carRun === run && !run.stopped) go(); };
+  if (!soundOn) { run.timer = setTimeout(startNow, 1000); return; }
+  audioCtx();
+  run.g = actx.createGain(); run.g.connect(masterG);
+  getBuf(CAR_SND.loop).catch(() => {});   // 002는 미리 읽어 둠 (출발 때 끊기지 않게)
   getBuf(CAR_SND.first).then((buf) => {
     if (carRun !== run || run.stopped) return;
     const src = actx.createBufferSource(); src.buffer = buf; src.connect(run.g);
     src.onended = () => {
       if (carRun !== run || run.stopped) return;
-      run.firstDone = true; run.firstSrc = null;
-      if (run.driving) startCarLoop(run);
+      run.firstSrc = null;
+      startCarLoop(run);
+      startNow();
     };
     src.start(); run.firstSrc = src;
-  });
+  }).catch(() => { run.timer = setTimeout(startNow, 1000); });   // 소리를 못 읽으면 1초 뒤 출발
 }
 function startCarLoop(run) {
   if (run.loopSrc || run.stopped) return;
@@ -255,16 +268,13 @@ function startCarLoop(run) {
     src.start(); run.loopSrc = src;
   });
 }
-function beginDriving() {   // 차가 출발: 001이 끝났으면 바로 002 반복 시작
-  if (!carRun) return;
-  carRun.driving = true;
-  if (carRun.firstDone) startCarLoop(carRun);
-}
 function stopCarSound(fade = 0) {   // 도착·경로 지움·다른 장소 선택 = 두 소리 모두 멈춤 (fade초 동안 줄여서)
   const run = carRun;
   carRun = null;
   if (!run) return;
   run.stopped = true;
+  clearTimeout(run.timer);
+  if (!run.g) return;   // 소리 꺼짐: 대기만 취소
   const now = actx.currentTime;
   run.g.gain.cancelScheduledValues(now); run.g.gain.setValueAtTime(run.g.gain.value, now);
   run.g.gain.linearRampToValueAtTime(0, now + fade);
@@ -306,7 +316,21 @@ class SoundControl {
   }
   onRemove() { this._c.remove(); }
 }
-$("cat-hit").onclick = () => oneShot(SND.meow, 0.6);   // 시작 전에는 울지 않음 (클릭은 시작으로 넘어감)   // 고양이를 누르면 울음 (이 클릭이 허용을 줌)
+// 고양이 소리: 6개 중 랜덤 (바로 전 소리는 다시 안 나옴), 원래 파일 볼륨, 이전 소리가 나는 중이면 멈추고 새로
+const CAT_VOL = 0.6;   // 고양이 소리 볼륨 (지금의 60%)
+const CAT_SNDS = [1, 2].map((n) => `assets/seoul3am_sounds/cat/Cat_Sound_0${n}.mp3`);
+let catLast = -1, catAudio = null;
+function meow() {
+  if (!soundOn) return;
+  let i;
+  do { i = Math.floor(Math.random() * CAT_SNDS.length); } while (i === catLast);
+  catLast = i;
+  if (catAudio) { catAudio.pause(); catAudio.currentTime = 0; }
+  catAudio = new Audio(CAT_SNDS[i]); catAudio.volume = CAT_VOL;
+  tryPlay(catAudio);
+}
+$("cat-hit").onclick = meow;
+$("cat-bubble").onclick = meow;   // 말풍선을 눌러도 고양이를 누른 것과 같이 야옹   // 시작 전에는 울지 않음 (클릭은 시작으로 넘어감)   // 고양이를 누르면 울음 (이 클릭이 허용을 줌)
 setSoundOn(soundOn);
 
 // 1막 시계: PM 03:00 에서 시작해 다음 날 AM 03:00 까지 약 2.5초 (12시간제, 자정에 PM→AM). 일정한 속도, 마지막만 살짝 느려짐
@@ -325,7 +349,9 @@ function showClock(total) {
   const t = ((total % 1440) + 1440) % 1440;
   const h = Math.floor(t / 60), m = t % 60;
   $("timer-am").textContent = h < 12 ? "AM" : "PM";
-  $("timer-t").innerHTML = `${pad2(h % 12 === 0 ? 12 : h % 12)}<span class="colon">:</span>${pad2(m)}`;
+  const hh = pad2(h % 12 === 0 ? 12 : h % 12), mm = pad2(m);
+  const cell = (ch) => `<span class="d">${ch}</span>`;   // 숫자 한 글자 = 고정 너비 칸
+  $("timer-t").innerHTML = `${cell(hh[0])}${cell(hh[1])}<span class="colon">:</span>${cell(mm[0])}${cell(mm[1])}`;
 }
 // 배경음 (ambient_night.wav): 03:00 도착 때 시작. 브라우저가 막으면 첫 입력(pointerdown/keydown/touchstart)에서 한 번만 시작
 const INPUT_EVENTS = ["pointerdown", "keydown", "touchstart"];
@@ -421,23 +447,128 @@ function skipIntro() {
   if (introDone) return;
   arrive(true);
 }
-async function playStory() {
-  // 03:00: 불 꺼진 도시로 전환
-  document.querySelector(".story-bg--off").classList.add("is-off");
-  await sleep(500);
-  // 한 글자씩 타이핑
-  const el = $("story-text");
-  el.classList.add("is-typing");   // 커서(▍)는 타이핑이 시작될 때만 보임
+let storyActive = false, storySkip = false;
+let offRaf = 0, offResolve = null;
+// 도시 불 끄기: story-bg--off 의 opacity 를 rAF 로 0 → 1 직접 변경 (CSS transition 없음, ease-in-out)
+function dimOff(ms) {
+  const bg = document.querySelector(".story-bg--off");
+  bg.style.transition = "none";
+  const t0 = performance.now();
+  return new Promise((resolve) => {
+    offResolve = resolve;
+    const frame = () => {
+      const p = Math.min(1, (performance.now() - t0) / ms);
+      bg.style.opacity = 0.5 - 0.5 * Math.cos(Math.PI * p);   // ease-in-out
+      if (p < 1) { offRaf = requestAnimationFrame(frame); }
+      else { offResolve = null; resolve(); }
+    };
+    offRaf = requestAnimationFrame(frame);
+  });
+}
+// 한 줄 타이핑 (타자 소리 그대로, 커서 ▍는 지금 치는 줄에만). 건너뛰면 멈춤
+async function typeLine(el, text, delays) {
+  const chars = [...text];
+  const ds = delays || chars.map(() => 55 + Math.random() * 35);   // 글자 간격을 미리 정할 수 있게 받음
+  el.classList.add("is-typing");
   typingNow = true; typingSound.currentTime = 0; if (soundOn) tryPlay(typingSound);
-  for (const ch of STORY_TEXT) {
-    el.textContent += ch;
-    await sleep(ch === "\n" ? 260 : 55 + Math.random() * 35);
+  for (let i = 0; i < chars.length; i++) {
+    if (storySkip) return;
+    el.textContent += chars[i];
+    await sleep(ds[i]);
   }
   typingNow = false; typingSound.pause();
+  el.classList.remove("is-typing");
+}
+// 한 장면(줄 묶음)을 만들어 붙임. 줄마다 span 하나 (block이라 줄바꿈이 붙지 않음)
+function newScene() {
+  const g = document.createElement("div");
+  g.className = "story-line";
+  $("story-text").appendChild(g);
+  return g;
+}
+function newSub(group) {
+  const d = document.createElement("span");
+  d.className = "story-sub";
+  group.appendChild(d);
+  return d;
+}
+// 장면의 모든 줄을 차례로 타이핑
+async function typeScene(group, lines) {
+  for (const t of lines) {
+    if (storySkip) return;
+    await typeLine(newSub(group), t);
+  }
+}
+// 1초 유지 → 0.5초 페이드아웃 후 제거
+async function fadeScene(group) {
+  await sleep(1000);   // 약 1초 유지
+  if (storySkip) return;
+  group.classList.add("fade");
+  await sleep(500);
+  group.remove();
+}
+async function playStory() {
+  storyActive = true;
+  await sleep(500);
+  if (storySkip) return;
+  // 1번: 한 줄 타이핑 → 1초 → 페이드아웃
+  const s1 = newScene();
+  await typeScene(s1, STORY_SCENES[0]);
+  if (storySkip) return;
+  await fadeScene(s1);
+  if (storySkip) return;
+  // 2번: "새벽이 되면," 타이핑이 끝나는 순간 불이 꺼지기 시작 → 둘째 줄을 치는 동안 천천히 → 둘째 줄 끝 뒤 1.5초 더 → 완전히 꺼짐
+  const s2 = newScene();
+  await typeLine(newSub(s2), STORY_SCENES[1][0]);
+  if (storySkip) return;
+  const d2 = [...STORY_SCENES[1][1]].map(() => 55 + Math.random() * 35);   // 둘째 줄 글자 간격 (합 = 타이핑 시간)
+  const typeMs = d2.reduce((x, y) => x + y, 0);
+  const offDone = dimOff(typeMs + 1500);   // 불 꺼짐 시작 (지금 이 순간)
+  await typeLine(newSub(s2), STORY_SCENES[1][1], d2);
+  if (storySkip) return;
+  await offDone;   // 완전히 꺼질 때까지 문구는 그대로
+  if (storySkip) return;
+  await fadeScene(s2);
+  if (storySkip) return;
+  // 3번: 두 줄 타이핑 → 1초 → 두 줄 함께 페이드아웃 (남기지 않음)
+  const s3 = newScene();
+  await typeScene(s3, STORY_SCENES[2]);
+  if (storySkip) return;
+  await fadeScene(s3);
+  if (storySkip) return;
+  // 4번: 한 줄 타이핑 후 그대로 남김
+  await typeScene(newScene(), STORY_SCENES[3]);
+  if (storySkip) return;
+  storyActive = false;
+  $("story-text").classList.add("is-one");   // 문구 영역을 한 줄 높이로 (버튼이 숨어 있는 동안 바꿔서 튀지 않음)
   await sleep(300);
   $("choices").hidden = false;
+  await sleep(700);   // 버튼 3개가 나타나는 애니메이션(0.6초)이 끝날 때까지 기다림
+  showCatBubble();   // 말풍선 페이드인 + 울음 한 번
 }
-$("story").addEventListener("click", skipIntro);
+// 이야기 도중 클릭: 바로 마지막 상태 ("무슨 일일까?" 한 줄 + 버튼, 말풍선은 버튼 뒤 규칙대로)
+function finishStory() {
+  if (!storyActive) return;
+  storyActive = false; storySkip = true;
+  typingNow = false; typingSound.pause();
+  cancelAnimationFrame(offRaf);   // 건너뛰면 바로 다 꺼진 상태
+  document.querySelector(".story-bg--off").style.opacity = 1;
+  if (offResolve) { offResolve(); offResolve = null; }
+  const el = $("story-text");
+  el.innerHTML = "";
+  el.classList.add("is-one");
+  const g = newScene();
+  newSub(g).textContent = STORY_SCENES[3][0];
+  $("choices").hidden = false;
+  setTimeout(showCatBubble, 700 + 300);
+}
+// 말풍선: 버튼 3개가 나타난 뒤 1.2초 페이드인. 이때 Cat_Sound_01 한 번만 (볼륨 60%, 소리 버튼이 꺼져 있으면 없음)
+function showCatBubble() {
+  $("cat-bubble").classList.add("is-shown");
+  oneShot(CAT_HELLO_SND, CAT_VOL);
+}
+// 클릭: 애니메이션 중이면 03:00으로 건너뛰기 (이야기는 시작하지 않음), 이야기 중이면 이야기 건너뛰기
+$("story").addEventListener("click", () => { if (!introDone) skipIntro(); else finishStory(); });
 // 네 장 모두 미리 읽은 뒤 시작 (중간에 깜빡이지 않게)
 Promise.all([...document.querySelectorAll("#story .story-bg")].map((i) => i.decode().catch(() => {})))
   .then(() => { if (!introDone) runClockIntro(); });
@@ -765,8 +896,10 @@ function stateOf(f) {
   return f._closed ? "closed" : "open";
 }
 function render() {
+  // 아파요·심심해요: 03:00에 닫는 곳은 아이콘·점 레이어에 아예 넣지 않음 (원형 점 소스에서만 보이고 꺼짐). 출출해요는 그대로
+  const dotOnly = (f) => situation !== "hungry" && closesAt3(f);
   // 닫힌 장소는 소등 뒤 서서히 어두워지다(fade 0→1) 다 어두워지면 지도에서 빠짐
-  map.getSource("places").setData(fc(visible.filter((f) => !f._gone).map((f) => ({
+  map.getSource("places").setData(fc(visible.filter((f) => !f._gone && !dotOnly(f)).map((f) => ({
     type: "Feature", geometry: f.geometry,
     properties: { cat: f.properties.cat, state: stateOf(f), idx: f.id, sit: situation, brand: !!f.properties.brand, cafe: !!f.properties.cafe,
       name: f.properties.name, ic: iconName(f.properties.cat, f.properties.kind, f.properties.cafe),
@@ -933,6 +1066,8 @@ function markEstimated(list) {
 
 /* ═════════ 2막: 꺼진 도시 ═════════ */
 async function pickSituation(key) {
+  const token = ++closingToken;   // 이 탭 선택의 번호 (나중에 탭이 바뀌면 이 번호의 타이머는 실행되지 않음)
+  closingActive = false;
   showScreen("mapview");
   audioCtx();   // 첫 버튼 클릭 = 소리 허용 (배경음은 소등 뒤에 시작해 탭을 바꿔도 계속 이어짐)
   await ready;
@@ -946,26 +1081,50 @@ async function pickSituation(key) {
   visible.forEach((f) => { f._closed = false; f._fade = 0; f._gone = false; });
   render();
   narrate("낮에는 이 모든 곳에 불이 켜져 있었습니다…");
-  // 식당 원형 점 (출출해요 전용): 켜기 → 03:00에 꺼짐. 다른 상황에선 숨김
+  // 원형 점: 출출해요는 식당 점, 아파요·심심해요는 각자의 원형 점. 다른 탭의 점과 타이머는 모두 지움
   clearInterval(foodTimer);
+  clearInterval(circleTimer); circleBusy = false;
+  removeCircles();
   if (key === "hungry") {
     await loadFoodCircles();
+    if (token !== closingToken) return;
     map.removeFeatureState({ source: "foodpts" });
     map.setLayoutProperty("foodpts", "visibility", "visible");
   } else {
     removeFoodLayer();
-    clearInterval(circleTimer); circleBusy = false;
-    removeCircles();
-    if (CIRCLE_SIT[key]) await loadCircles(key);   // 아파요·심심해요: 출출해요와 같은 방식의 원형 점
+    if (CIRCLE_SIT[key]) await loadCircles(key, token);   // 아파요·심심해요: 출출해요와 같은 방식의 원형 점
+    if (token !== closingToken) return;
   }
 
   clearInterval(closingTimer);
   const closing = visible.filter(closesAt3).sort(() => Math.random() - 0.5);
+  if (key !== "hungry") {
+    // 아파요·심심해요: 원형 점만 꺼짐. places 레이어는 건드리지 않음 (setData 없음, 100ms마다 다시 그리지 않음)
+    closingActive = true;
+    setTimeout(() => {
+      if (token !== closingToken) return;   // 그 사이 탭을 바꿨으면 소등하지 않음
+      closing.forEach((f) => { f._closed = true; });   // 세는 숫자(남은 불빛)와 문구용
+      renderCounter();
+      const open = visible.filter((f) => stateOf(f) === "open").length;
+      startCircleClosing(() => {   // 점이 모두 꺼진 뒤
+        if (token !== closingToken) return;
+        closingActive = false;
+        if (key === "nowhere") {
+          narrate(`03:00. 놀 곳 ${closing.length.toLocaleString()}곳이 사라졌어요. 남은 불빛 ${open.toLocaleString()}개.`);
+        } else {
+          narrate(`03:00. 남은 불빛 ${open.toLocaleString()}개. 점을 눌러 당신의 밤을 따라가 보세요.`);
+        }
+        setAmbient(AMB_BY_SIT[key] || []);   // 소등이 끝난 뒤 배경음
+        refreshLive();
+      });
+    }, 1000);   // 약 1초 뒤부터 03:00에 닫는 곳이 원형 점으로 꺼짐
+    return;
+  }
   const step = Math.ceil(closing.length / 25);
   let i = 0;
   setTimeout(() => {
-    if (situation === "hungry") startFoodClosing();
-    else if (CIRCLE_SIT[situation]) startCircleClosing();
+    if (token !== closingToken) return;   // 그 사이 탭을 바꿨으면 취소
+    startFoodClosing();
     closingTimer = setInterval(() => {
       const now = performance.now(), FADE_MS = 1600;   // 한 장소가 꺼지고 완전히 사라지기까지 1.6초
       for (let k = 0; k < step && i < closing.length; k++, i++) { closing[i]._closed = true; closing[i]._t0 = now; }
@@ -1025,6 +1184,7 @@ async function loadFoodCircles() {
 let foodBusy = false;   // 식당 원형 점이 아직 꺼지는 중인지 (끝나야 '사라졌어요' 내레이션)
 function startFoodClosing() {
   clearInterval(foodTimer);
+  const tok = closingToken;
   map.removeFeatureState({ source: "foodpts" });
   const n = foodCircles ? foodCircles.length : 0;
   const order = Array.from({ length: n }, (_, i) => i).sort(() => Math.random() - 0.5);
@@ -1033,7 +1193,7 @@ function startFoodClosing() {
   foodBusy = n > 0;
   foodTimer = setInterval(() => {
     for (let k = 0; k < chunk && j < n; k++, j++) map.setFeatureState({ source: "foodpts", id: order[j] }, { off: true });
-    if (j >= n) { clearInterval(foodTimer); setTimeout(() => { removeFoodLayer(); foodBusy = false; }, 1600); }   // 페이드가 끝난 뒤 레이어 제거
+    if (j >= n) { clearInterval(foodTimer); setTimeout(() => { if (tok !== closingToken) return; removeFoodLayer(); foodBusy = false; }, 1600); }   // 페이드가 끝난 뒤 레이어 제거 (탭이 바뀌었으면 건드리지 않음)
   }, 100);
 }
 
@@ -1044,43 +1204,74 @@ const CIRCLE_SIT = {
   nowhere: { file: "data/bored_circles.json", pfx: "boredpts" },
 };
 const circleData = {};
+const circleCount = {};   // 탭별 원형 점 개수 (파일 점 + 03:00에 닫는 장소 점)
 let circleBusy = false, circleTimer = null;
 function removeCircleLayer(pfx) {
+  if (map.getLayer(pfx + "-glow")) map.removeLayer(pfx + "-glow");
   if (map.getLayer(pfx)) map.removeLayer(pfx);
   if (map.getSource(pfx)) map.removeSource(pfx);
 }
 function removeCircles() {
   Object.values(CIRCLE_SIT).forEach((c) => removeCircleLayer(c.pfx));
 }
-async function loadCircles(key) {
+async function loadCircles(key, token) {
   const c = CIRCLE_SIT[key];
   if (!circleData[key]) circleData[key] = await fetch(c.file).then((r) => r.json());
+  if (token !== closingToken) return;   // 그 사이 탭을 바꿨으면 이 탭의 점은 만들지 않음
   const d = circleData[key];
   if (map.getSource(c.pfx)) return;
   map.addSource(c.pfx, { type: "geojson", data: fc([]), promoteId: "i" });
+  // 글로우(빛 번짐): 코어 아래, 같은 색, 코어의 약 2.5배, 꺼지면 0
+  map.addLayer({ id: c.pfx + "-glow", type: "circle", source: c.pfx, layout: { visibility: "visible" },
+    paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 3, 13, 6, 15, 9.75, 17, 15],
+             "circle-color": ["get", "col"], "circle-blur": 1,
+             "circle-opacity": ["case", ["boolean", ["feature-state", "off"], false], 0, 0.35],
+             "circle-opacity-transition": { duration: 1600 } } });
   map.addLayer({ id: c.pfx, type: "circle", source: c.pfx, layout: { visibility: "visible" },
-    paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 0.8, 13, 1.6, 15, 2.6, 17, 4],
+    paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 1.2, 13, 2.4, 15, 3.9, 17, 6],
              "circle-color": ["get", "col"],
-             "circle-opacity": ["case", ["boolean", ["feature-state", "off"], false], 0, 0.5],
+             "circle-opacity": ["case", ["boolean", ["feature-state", "off"], false], 0, 1.0],
              "circle-opacity-transition": { duration: 1600 } } });
   const colOf = d.cats.map((n) => curHex(n) || "#FFFFFF");
-  map.getSource(c.pfx).setData(fc(d.items.map((it, i) => ({ type: "Feature", id: i,
-    geometry: { type: "Point", coordinates: [it[0], it[1]] }, properties: { i, col: colOf[it[2]] } }))));
+  const items = d.items.map((it, i) => ({ type: "Feature", id: i,
+    geometry: { type: "Point", coordinates: [it[0], it[1]] }, properties: { i, col: colOf[it[2]] } }));
+  // 03:00에 닫는 장소(아이콘 없이 점으로만 보이던 곳)도 같은 원형 점에 넣음. 파일에 같은 좌표가 있으면 중복하지 않음
+  const ck = (c) => `${c[0].toFixed(5)},${c[1].toFixed(5)}`;
+  const have = new Set(d.items.map((it) => ck(it)));
+  for (const f of visible) {
+    if (!closesAt3(f) || have.has(ck(f.geometry.coordinates))) continue;
+    have.add(ck(f.geometry.coordinates));
+    const id = items.length;
+    items.push({ type: "Feature", id, geometry: { type: "Point", coordinates: f.geometry.coordinates },
+      properties: { i: id, col: curHex(iconName(f.properties.cat, f.properties.kind, f.properties.cafe)) || "#FFFFFF" } });
+  }
+  circleCount[key] = items.length;
+  map.getSource(c.pfx).setData(fc(items));
 }
-// 03:00 소등: 원형 점을 무작위 순서로 25번에 나눠 끔 (출출해요 startFoodClosing 과 같은 방식)
-function startCircleClosing() {
+// 03:00 소등: 원형 점을 무작위 순서로 25번에 나눠 끔 (출출해요 startFoodClosing 과 같은 방식: feature-state + 1.6초 전환, setData 없음)
+function startCircleClosing(onDone) {
   const c = CIRCLE_SIT[situation], src = c.pfx;
+  const tok = closingToken;
   clearInterval(circleTimer);
   if (!map.getSource(src)) return;
+  map.moveLayer(src);   // 소등 중에는 아이콘 레이어보다 위에
   map.removeFeatureState({ source: src });
-  const n = circleData[situation].items.length;
+  const n = circleCount[situation] || 0;
   const order = Array.from({ length: n }, (_, i) => i).sort(() => Math.random() - 0.5);
   const chunk = Math.ceil(n / 25);
   let j = 0;
   circleBusy = n > 0;
   circleTimer = setInterval(() => {
     for (let k = 0; k < chunk && j < n; k++, j++) map.setFeatureState({ source: src, id: order[j] }, { off: true });
-    if (j >= n) { clearInterval(circleTimer); setTimeout(() => { removeCircleLayer(src); circleBusy = false; }, 1600); }   // 페이드가 끝난 뒤 레이어 제거
+    if (j >= n) {
+      clearInterval(circleTimer);
+      setTimeout(() => {   // 다 꺼진 뒤: 점 레이어(코어·글로우)와 소스를 모두 지움 (탭이 바뀌었으면 건드리지 않음)
+        if (tok !== closingToken) return;
+        removeCircleLayer(src);
+        circleBusy = false;
+        if (onDone) onDone();
+      }, 1600);
+    }
   }, 100);
 }
 
@@ -1195,7 +1386,8 @@ window.addEventListener("resize", placeCard);
 /* ───────── 알림 ───────── */
 function toast(text, ms = 3000) {
   $("toast").textContent = text; $("toast").hidden = false;
-  clearTimeout(toast.t); toast.t = setTimeout(() => $("toast").hidden = true, ms);
+  clearTimeout(toast.t);
+  if (isFinite(ms)) toast.t = setTimeout(() => $("toast").hidden = true, ms);   // Infinity = 직접 지울 때까지
 }
 
 /* ───────── 내 위치 · 가까운 곳 · 경로 ───────── */
@@ -1227,11 +1419,365 @@ const fmt = (m) => m < 1000 ? `${Math.round(m)}m` : `${(m / 1000).toFixed(1)}km`
 
 
 function clearRoute() {
+  hideRouteMsg();
+  driving = false; scheduleRunner(CAT_GAP);   // 경로를 지우면 다시 약 10초마다
   if (map.getSource("route")) map.getSource("route").setData(fc([]));
   if (car) { car.remove(); car = null; }
   cancelAnimationFrame(drive.raf);
   stopCarSound(0.3);
 }
+
+/* ───────── 지도 위 고양이 (assets/Playful_Cat, 20장 모두 사용) ─────────
+   지도 화면이 열리면 약 10초마다 한 마리가 지나감 (한 번에 한 마리, 6가지 길 중 랜덤).
+   가끔(약 3~4번에 한 번) 왼쪽 아래 구석에 앉아 장난친 뒤 다시 달려 나감.
+   자동차가 움직이는 동안에는 나오지 않음 (도착하면 다시 10초마다). 목적지를 확정하면 다시 나오지 않음. */
+const CAT_DIR = "assets/Playful_Cat/";
+const CAT_IMG = {
+  sit: ["01_sitting_profile_right", "02_sitting_front", "03_sitting_back", "04_sitting_profile_left"].map((f) => `${CAT_DIR}${f}.png`),
+  rightLeft: [1, 2, 3, 4].map((n) => `${CAT_DIR}05_run_right_to_left_${n}.png`),
+  leftRight: [1, 2, 3, 4].map((n) => `${CAT_DIR}06_run_left_to_right_${n}.png`),
+};
+Object.values(CAT_IMG).flat().forEach((src) => { const im = new Image(); im.src = src; });   // 미리 읽어 둠
+const CAT_EAT_SND = "assets/seoul3am_sounds/cat/Cat_Sound_01.mp3";   // 밥 먹는 소리 (냥이 출출해요)
+const CAT_HELLO_SND = "assets/seoul3am_sounds/cat/Cat_Sound_01.mp3";   // 시작 화면 말풍선이 나타날 때 한 번
+const CAT_PASS_SND = "assets/seoul3am_sounds/cat/Cat_Sound_01.mp3";   // 지나갈 때마다 한 번
+const CAT_PX = 72;   // 고양이 크기 (화면 픽셀)
+const CAT_GAP = 10000;   // 약 10초마다
+const CAT_SPEED = () => (innerWidth + 2 * CAT_PX) / 7000;   // 화면을 가로로 건너는 데 약 7초 (px/ms, 화면 폭에 맞춤)
+let catRetired = false, driving = false;   // driving: 자동차가 움직이는 중 / catRetired: 목적지 확정 뒤
+let runnerEl = null, runnerTimer = 0, runnerFrame = 0, runnerRaf = 0, sitTimer = 0;
+let introCatDone = false;   // 지도 처음 열릴 때 한 번 나오는 고양이
+let runnerMove = null;   // 지금 달리는 구간 (시작·끝 좌표, 시작 시각): 장면이 이어받을 때 씀
+const mapShowing = () => !$("mapview").hidden && !$("ending").classList.contains("is-on");   // 시작 화면·영수증에서는 안 나옴
+function stopRunnerTimers() {
+  clearInterval(runnerFrame); cancelAnimationFrame(runnerRaf); clearTimeout(sitTimer);
+  runnerFrame = 0; runnerRaf = 0; sitTimer = 0; runnerMove = null;
+}
+function removeRunner() {
+  stopRunnerTimers();
+  if (runnerEl) runnerEl.remove();
+  runnerEl = null;
+}
+// 고양이를 0.5초 동안 서서히 지움 (자동차가 출발할 때)
+function dismissRunner() {
+  stopRunnerTimers();
+  const el = runnerEl;
+  runnerEl = null;
+  if (!el) return;
+  el.style.transition = "opacity .5s linear"; el.style.opacity = "0";
+  setTimeout(() => el.remove(), 500);
+}
+function scheduleRunner(delay) {
+  clearTimeout(runnerTimer);
+  if (!catRetired) runnerTimer = setTimeout(tryRunner, delay);
+}
+function tryRunner() {
+  if (catRetired || driving || runnerEl || sceneActive) return;   // 자동차가 도착하면 scheduleRunner가 다시 예약함 (장면 중에도 나오지 않음)
+  if (!mapShowing()) { scheduleRunner(1000); return; }   // 지도가 열릴 때까지 기다림
+  if (!introCatDone) { spawnIntroCat(); return; }   // 지도가 처음 열린 순간: 구석에 앉은 고양이
+  spawnCat(Math.random() < 1 / 3.5);   // 약 3~4번에 한 번은 장난
+}
+// 지도가 처음 열리면 (한 번만): 오른쪽 아래 또는 왼쪽 아래 구석(랜덤)으로 걸어 들어와 앉고, 4초 뒤 일어나서 반대쪽으로 달려 나감
+const INTRO_IMG = {
+  sit: `${CAT_DIR}03_sitting_back.png`,
+  standRight: `${CAT_DIR}13_stand_sit_middle_left.png`,   // 오른쪽에서 들어왔을 때 앉기 전 동작
+  standLeft: `${CAT_DIR}14_stand_sit_middle_right.png`,   // 왼쪽에서 들어왔을 때 앉기 전 동작
+  riseLeft: `${CAT_DIR}11_sit_stand_middle_left.png`,     // 왼쪽으로 나갈 때 일어나는 동작
+  riseRight: `${CAT_DIR}12_sit_stand_middle_right.png`,   // 오른쪽으로 나갈 때 일어나는 동작
+};
+Object.values(INTRO_IMG).forEach((src) => { const im = new Image(); im.src = src; });   // 미리 읽어 둠
+// 보이는 그림(알파 128 기준, 800px) 의 가로 가운데(cx)·바닥(bottom): 그림이 바뀌어도 가운데·바닥이 튀지 않게 맞춤
+const CAT_VIS = {
+  "03_sitting_back.png": [400, 707], "11_sit_stand_middle_left.png": [446.5, 705], "12_sit_stand_middle_right.png": [353.5, 705],
+  "13_stand_sit_middle_left.png": [439.5, 699], "14_stand_sit_middle_right.png": [360.5, 699],
+  "05_run_right_to_left_1.png": [423, 566], "05_run_right_to_left_2.png": [441.5, 585], "05_run_right_to_left_3.png": [433.5, 616], "05_run_right_to_left_4.png": [428.5, 620],
+  "06_run_left_to_right_1.png": [377, 566], "06_run_left_to_right_2.png": [358.5, 585], "06_run_left_to_right_3.png": [366.5, 616], "06_run_left_to_right_4.png": [371.5, 620],
+};
+const CAT_VIS_REF = [400, 707];   // 기준: 03_sitting_back 의 가운데·바닥
+// (x, y): 03_sitting_back 기준 위치 → 이 그림을 같은 가운데·바닥에 맞추는 화면 위치
+function catVisPos(src, x, y) {
+  const v = CAT_VIS[src.split("/").pop()];
+  if (!v) return [x, y];
+  const k = CAT_PX / 800;
+  return [x + (CAT_VIS_REF[0] - v[0]) * k, y + (CAT_VIS_REF[1] - v[1]) * k];
+}
+function placeCat(el, src, x, y) {
+  const p = catVisPos(src, x, y);
+  el.style.transform = `translate3d(${p[0]}px, ${p[1]}px, 0)`;
+}
+// frames로 x0 → x1 을 dur 동안 걸어감 (프레임 0.2초마다). 끝나면 done()
+function introMove(el, frames, x0, x1, y, dur, done) {
+  let f = 0;
+  el.src = frames[0];
+  runnerFrame = setInterval(() => { f = (f + 1) % 4; el.src = frames[f]; }, 200);
+  const t0 = performance.now();
+  runnerMove = { frames, from: { x: x0, y }, to: { x: x1, y }, t0, dur };   // 자동차 '냥이 밥'이 이어받을 수 있게 기록
+  const step = () => {
+    if (runnerEl !== el) return;
+    const k = Math.min(1, (performance.now() - t0) / dur);
+    placeCat(el, el.src, x0 + (x1 - x0) * k, y);
+    if (k >= 1) { clearInterval(runnerFrame); runnerFrame = 0; runnerMove = null; done(); return; }
+    runnerRaf = requestAnimationFrame(step);
+  };
+  runnerRaf = requestAnimationFrame(step);
+}
+function spawnIntroCat() {
+  introCatDone = true;
+  const W = innerWidth, H = innerHeight, S = CAT_PX, y = H - S - 6;
+  const right = Math.random() < 0.5;   // 오른쪽 아래 구석이면 오른쪽에서 들어옴
+  const xs = right ? W - S - 8 : 8;   // 앉을 자리
+  const xStart = right ? W + 10 : -S - 10;   // 화면 밖에서 시작
+  const el = document.createElement("img");
+  el.className = "runner-cat"; el.alt = "";
+  el.addEventListener("click", meow);
+  el.src = right ? CAT_IMG.rightLeft[0] : CAT_IMG.leftRight[0];
+  placeCat(el, el.src, xStart, y);   // 붙이기 전에 시작 위치를 먼저 줌 (0,0에 번쩍 안 나오게)
+  $("mapview").appendChild(el);
+  runnerEl = el;
+  const later = (ms, fn) => { sitTimer = setTimeout(() => { if (runnerEl === el) fn(); }, ms); };
+  // 걸어 들어오기 (약 0.8초, 짧게 천천히)
+  introMove(el, right ? CAT_IMG.rightLeft : CAT_IMG.leftRight, xStart, xs, y, 800, () => {
+    el.src = right ? INTRO_IMG.standRight : INTRO_IMG.standLeft; placeCat(el, el.src, xs, y);   // 앉기 전 동작 0.3초
+    later(300, () => {
+      el.src = INTRO_IMG.sit; placeCat(el, el.src, xs, y);   // 앉아 있음
+      later(4000, () => {   // 4초 뒤: 소리 한 번 → 일어나서 반대쪽으로 달려 나감
+        oneShot(CAT_PASS_SND, CAT_VOL);
+        el.src = right ? INTRO_IMG.riseLeft : INTRO_IMG.riseRight; placeCat(el, el.src, xs, y);
+        later(300, () => {
+          const x1 = right ? -S - 10 : W + S + 10;
+          introMove(el, right ? CAT_IMG.rightLeft : CAT_IMG.leftRight, xs, x1, y, Math.abs(x1 - xs) / CAT_SPEED(), () => { removeRunner(); scheduleRunner(CAT_GAP); });
+        });
+      });
+    });
+  });
+}
+// 지나가는 길 6가지 (화면 밖에서 들어와 화면 밖으로). 가로는 맨 아래/맨 위 가장자리, 세로는 맨 왼쪽/맨 오른쪽 가장자리
+function pickPath() {
+  const W = innerWidth, H = innerHeight, S = CAT_PX;
+  const yBottom = H - S - 6, yTop = TOP_EAR_MIN - 107 * (S / 800);   // 위쪽 줄: 귀 끝이 화면 위에서 12px (달리기 그림 중 가장 위가 107px)
+  const k = Math.floor(Math.random() * 2);
+  const edgeY = Math.random() < 0.5 ? yBottom : yTop;
+  if (k === 0) return { frames: CAT_IMG.rightLeft, from: { x: W + S, y: edgeY }, to: { x: -S, y: edgeY } };   // 오른쪽 → 왼쪽 (맨 아래 또는 맨 위 가장자리)
+  return { frames: CAT_IMG.leftRight, from: { x: -S, y: edgeY }, to: { x: W + S, y: edgeY } };               // 왼쪽 → 오른쪽 (맨 아래 또는 맨 위 가장자리)
+}
+function spawnCat(playful) {
+  const el = document.createElement("img");
+  el.className = "runner-cat"; el.alt = ""; el.src = CAT_IMG.rightLeft[0];
+  const p = playful ? null : pickPath();
+  const start = playful ? { x: innerWidth + CAT_PX, y: innerHeight - CAT_PX - 6 } : p.from;
+  el.style.transform = `translate3d(${start.x}px, ${start.y}px, 0)`;   // 붙이기 전에 시작 위치(화면 밖)를 먼저 줌 → 0,0에 번쩍 안 나옴
+  el.addEventListener("click", meow);   // 누르면 랜덤 고양이 소리 (움직임은 그대로)
+  $("mapview").appendChild(el);
+  runnerEl = el;
+  oneShot(CAT_PASS_SND, CAT_VOL);   // 지나갈 때 Cat_Sound_01 한 번
+  if (playful) { playfulCat(el); return; }
+  runPath(el, p.frames, p.from, p.to, () => { removeRunner(); scheduleRunner(CAT_GAP); });
+}
+// 프레임 4개를 0.2초마다 바꾸며 from → to 로 이동 (속도는 화면 폭 기준으로 일정). 끝나면 done()
+function runPath(el, frames, from, to, done) {
+  let f = 0;
+  runnerFrame = setInterval(() => { f = (f + 1) % 4; el.src = frames[f]; }, 200);
+  const dur = Math.hypot(to.x - from.x, to.y - from.y) / CAT_SPEED();
+  const t0 = performance.now();
+  runnerMove = { frames, from, to, t0, dur };
+  el.style.transform = `translate3d(${from.x}px, ${from.y}px, 0)`;   // 첫 위치를 먼저 설정 (붙어 있는 요소가 0,0에 그려지지 않게)
+  const step = (now) => {
+    if (runnerEl !== el) return;
+    const k = Math.min(1, (performance.now() - t0) / dur);
+    el.style.transform = `translate3d(${from.x + (to.x - from.x) * k}px, ${from.y + (to.y - from.y) * k}px, 0)`;
+    if (k >= 1) { clearInterval(runnerFrame); runnerFrame = 0; runnerMove = null; done(); return; }
+    runnerRaf = requestAnimationFrame(step);
+  };
+  runnerRaf = requestAnimationFrame(step);
+}
+// 장난: 오른쪽에서 달려와 왼쪽 아래 구석에 앉음 (앉는 모습 4가지 중 랜덤, 4~5초) → 다시 달려서 오른쪽으로 나감
+function playfulCat(el) {
+  const W = innerWidth, H = innerHeight, S = CAT_PX, y = H - S - 6;
+  runPath(el, CAT_IMG.rightLeft, { x: W + S, y }, { x: 8, y }, () => {
+    el.src = CAT_IMG.sit[Math.floor(Math.random() * CAT_IMG.sit.length)];
+    sitTimer = setTimeout(() => {
+      if (runnerEl !== el) return;
+      runPath(el, CAT_IMG.leftRight, { x: 8, y }, { x: W + S, y }, () => { removeRunner(); scheduleRunner(CAT_GAP); });
+    }, 4000 + Math.random() * 1000);
+  });
+}
+scheduleRunner(CAT_GAP);
+
+/* ───────── 냥이 출출해요 (실험용 장면): 지금 보고 있는 지도 위에서 재생. 탭(상황)은 바꾸지 않음 ───────── */
+const SCENE_BOWL = { full: `${CAT_DIR}cat_food_bowl_full.png`, half: `${CAT_DIR}cat_food_bowl_half.png`, empty: `${CAT_DIR}cat_food_bowl_empty.png` };
+const SCENE_EAT = { left: `${CAT_DIR}eating_cat_left.png`, right: `${CAT_DIR}eating_cat_right.png` };
+Object.values(SCENE_BOWL).concat(Object.values(SCENE_EAT)).forEach((src) => { const im = new Image(); im.src = src; });
+const BOWL_W = 30;   // 밥그릇 보이는 부분의 폭 (px) — 이전(60)의 절반
+const BOWL_BOX = { size: 1254, x: 323, y: 491, w: 606, h: 349 };   // 밥그릇 그림 (1254px) 안에서 실제로 보이는 부분 (알파 기준)
+const EAT_X0 = { left: 77, right: 76 };   // 앉아 먹는 그림 (800px) 안에서 보이는 부분 왼쪽 끝 (왼쪽 그림 77, 오른쪽 그림 76)
+const EAT_W = 647;   // 보이는 부분 폭 (800px 기준)
+const EAT_FOOT = 705;   // 보이는 바닥 y (800px 기준, 알파 기준)
+// 달리기 그림마다 보이는 바닥 y (800px 기준). 장면에서는 모든 프레임의 바닥을 EAT_FOOT에 맞춤
+const RUN_FOOT = { "05_run_right_to_left_1.png": 566, "05_run_right_to_left_2.png": 585, "05_run_right_to_left_3.png": 616, "05_run_right_to_left_4.png": 620,
+                   "06_run_left_to_right_1.png": 566, "06_run_left_to_right_2.png": 585, "06_run_left_to_right_3.png": 616, "06_run_left_to_right_4.png": 620 };
+const TOP_EAR_MIN = 12;   // 위쪽 줄: 고양이 귀 끝이 화면 위쪽 가장자리에서 이만큼 아래 (잘리지 않게)
+const EAT_TOP = 310;   // 앉아 먹는 그림의 보이는 맨 위 (귀 끝, 800px 기준)
+function footDy(src) {   // 이 프레임의 바닥을 밥그릇 바닥과 맞추기 위한 세로 보정 (px)
+  const b = RUN_FOOT[src.split("/").pop()];
+  return b === undefined ? 0 : (EAT_FOOT - b) * (CAT_PX / 800);
+}
+const SCENE_OVERLAP = 4;   // 고양이 보이는 끝이 밥그릇 보이는 끝에서 이만큼 안쪽 (얼굴이 테두리에 살짝 닿게)
+function sceneWait(ms, fn, tok) {
+  sceneTimers.push(setTimeout(() => { if (tok === sceneToken) fn(); }, ms));
+}
+// 고양이 한 마리가 frames로 (x0, y0) → (x1, y1) 달려감 (속도는 지도 위 고양이와 같음). 끝나면 done()
+function sceneRun(el, frames, x0, x1, y0, y1, tok, done) {
+  let f = 0, dy = footDy(frames[0]);
+  el.src = frames[0];
+  const iv = setInterval(() => { if (tok === sceneToken) { f = (f + 1) % 4; el.src = frames[f]; dy = footDy(frames[f]); } }, 200);   // 0.2초마다 다리 전환 (바닥 맞춤 포함)
+  sceneTimers.push(iv);
+  const dur = Math.max(1, Math.hypot(x1 - x0, y1 - y0) / CAT_SPEED());
+  const t0 = performance.now();
+  const step = () => {
+    if (tok !== sceneToken) return;
+    const k = Math.min(1, (performance.now() - t0) / dur);
+    el.style.transform = `translate3d(${x0 + (x1 - x0) * k}px, ${y0 + (y1 - y0) * k + dy}px, 0)`;
+    if (k >= 1) { clearInterval(iv); done(); return; }
+    sceneRaf = requestAnimationFrame(step);
+  };
+  sceneRaf = requestAnimationFrame(step);
+}
+// 지도 위에 이미 있는 고양이를 이어받음 (한 마리만 있도록 같은 요소를 씀). 없으면 null
+function takeoverCat() {
+  const el = runnerEl;
+  if (!el) return null;
+  let cur;
+  if (runnerMove) {   // 달리는 중: 지금 위치와 방향
+    const m = runnerMove;
+    const k = Math.min(1, (performance.now() - m.t0) / m.dur);
+    cur = { el, x: m.from.x + (m.to.x - m.from.x) * k, y: m.from.y + (m.to.y - m.from.y) * k,
+            dir: m.to.x < m.from.x ? -1 : 1, frames: m.frames, sit: false };
+  } else {            // 왼쪽 아래 구석에 앉아 있음
+    cur = { el, x: el.getBoundingClientRect().left, y: innerHeight - CAT_PX - 6, dir: 0, sit: true, frames: null };   // 앉은 자리 (왼쪽 또는 오른쪽 아래)
+  }
+  stopRunnerTimers(); runnerEl = null;
+  return cur;
+}
+// 밥그릇 자리 계산 (corner: tl 왼쪽 위 / bl 왼쪽 아래 / br 오른쪽 아래)
+function sceneGeom(corner) {
+  const W = innerWidth, H = innerHeight, M = 20, S = CAT_PX;
+  const bs = BOWL_W / BOWL_BOX.w;   // 밥그릇 축소 비율
+  const bowlH = BOWL_BOX.h * bs;   // 밥그릇 보이는 부분 높이
+  const cs = S / 800;   // 고양이 그림 축소 비율 (지도 위 고양이와 같음)
+  const bowlLeftSide = corner !== "br", bowlBottom = corner !== "tl";
+  const visL = bowlLeftSide ? M : W - 60 - BOWL_W;
+  // 바닥 맞추기: 고양이 보이는 바닥(EAT_FOOT)과 밥그릇 보이는 바닥이 같은 높이. 위쪽 줄은 앉은 고양이의 귀 끝이 TOP_EAR_MIN(12px)에 오도록 내림
+  const feetY = bowlBottom ? H - M : (TOP_EAR_MIN - EAT_TOP * cs) + EAT_FOOT * cs;
+  const visT = feetY - bowlH;
+  const catY = feetY - EAT_FOOT * cs;   // 고양이 요소의 위쪽 (앉은 그림 기준; 달리기 그림은 footDy로 보정)
+  // 간격: 고양이 보이는 끝이 밥그릇 보이는 끝에서 SCENE_OVERLAP(4px) 안쪽
+  const catVisL = bowlLeftSide ? visL + BOWL_W - SCENE_OVERLAP : visL + SCENE_OVERLAP - EAT_W * cs;
+  const stopX = catVisL - (bowlLeftSide ? EAT_X0.left : EAT_X0.right) * cs;   // 고양이 요소의 왼쪽 위치
+  return {
+    corner, bs, bowlH, bowlLeftSide, bowlBottom, visL, visT, catY, stopX, cs,
+    eatImg: bowlLeftSide ? SCENE_EAT.left : SCENE_EAT.right,   // 얼굴이 밥그릇 쪽
+    enterX: bowlLeftSide ? W + 10 : -S - 10,   // 밥그릇 반대쪽 화면 밖
+    enterFrames: bowlLeftSide ? CAT_IMG.rightLeft : CAT_IMG.leftRight,
+    exitX: bowlLeftSide ? W + S + 10 : -S - 10,   // 먹은 뒤 왔던 쪽으로 나감
+    exitFrames: bowlLeftSide ? CAT_IMG.leftRight : CAT_IMG.rightLeft,
+    leftOff: -S - 10, rightOff: W + S + 10,
+  };
+}
+function startCatScene() {
+  if (sceneActive || !mapShowing() || driving) return;   // 장면 중이거나 자동차가 움직이는 동안에는 무시
+  sceneActive = true;
+  const tok = ++sceneToken;
+  const H = innerHeight;
+  const cur = takeoverCat();   // 지도 위 고양이가 있으면 이어받음 (없으면 null)
+  // 밥그릇 구석: 고양이가 없으면 3구석 중 랜덤, 있으면 고양이 앞쪽 같은 줄 구석
+  const randomBottom = () => (Math.random() < 0.5 ? "bl" : "br");
+  let corner, fallback = false;
+  if (!cur) corner = ["tl", "bl", "br"][Math.floor(Math.random() * 3)];
+  else if (cur.sit) corner = cur.x > innerWidth / 2 ? "bl" : "br";   // 왼쪽 아래에 앉아 있었음 → 오른쪽 아래, 오른쪽 아래에 앉아 있었음 → 왼쪽 아래
+  else {
+    const want = cur.y > H / 2 ? (cur.dir < 0 ? "bl" : "br") : (cur.dir < 0 ? "tl" : null);   // 아래 줄은 아래 구석, 위 줄 왼쪽 이동은 왼쪽 위
+    const g0 = want ? sceneGeom(want) : null;
+    const ahead = g0 && (g0.bowlLeftSide ? cur.x > g0.stopX : cur.x < g0.stopX);   // 아직 구석을 지나치지 않음
+    if (want && ahead) corner = want;
+    else { corner = randomBottom(); fallback = true; }   // 앞쪽에 둘 수 없음 → 다른 줄 구석, 고양이는 나갔다가 다시 들어옴
+  }
+  const g = sceneGeom(corner);
+  const { bs, bowlH, visL, visT, catY, stopX, eatImg, enterX, enterFrames, exitX, exitFrames, leftOff, rightOff } = g;
+  const bowl = document.createElement("img");
+  bowl.className = "scene-bowl"; bowl.alt = ""; bowl.src = SCENE_BOWL.full;
+  bowl.style.width = `${BOWL_BOX.size * bs}px`; bowl.style.height = `${BOWL_BOX.size * bs}px`;
+  bowl.style.left = `${visL - BOWL_BOX.x * bs}px`; bowl.style.top = `${visT - BOWL_BOX.y * bs}px`;
+  $("mapview").appendChild(bowl); sceneEls.push(bowl);
+  void bowl.offsetWidth; bowl.classList.add("is-shown");   // 0.5초 페이드인
+  const cat = cur ? cur.el : document.createElement("img");
+  if (!cur) {   // 새 고양이: 화면 밖 시작 위치를 먼저 주고 붙임 (0,0에 번쩍 안 나옴)
+    cat.className = "runner-cat"; cat.alt = ""; cat.src = enterFrames[0];
+    cat.style.transform = `translate3d(${enterX}px, ${catY}px, 0)`;
+    $("mapview").appendChild(cat);
+  }
+  cat.classList.add("scene-cat");
+  sceneEls.push(cat);
+  // 먹는 소리: 앉은 순간부터 1~2초마다 (밥그릇이 빌 때까지)
+  let stage = 0;   // 0 가득, 1 반, 2 빔
+  const eatSound = () => {
+    if (stage >= 2) return;
+    oneShot(CAT_EAT_SND, CAT_VOL);
+    sceneWait(1000 + Math.random() * 1000, eatSound, tok);
+  };
+  const leave = () => {   // 밥그릇이 빈 뒤 1.5초 → 왔던 쪽으로 달려 나감
+    sceneWait(1500, () => {
+      cat.src = exitFrames[0];
+      sceneRun(cat, exitFrames, stopX, exitX, catY, catY, tok, () => {
+        cat.remove(); sceneEls = sceneEls.filter((e) => e !== cat);
+        bowl.classList.remove("is-shown");   // 밥그릇 페이드아웃 (0.5초)
+        sceneWait(500, () => {
+          bowl.remove(); sceneEls = sceneEls.filter((e) => e !== bowl);
+          sceneActive = false; sceneEls = [];
+          scheduleRunner(CAT_GAP);   // 끝나면 다시 약 10초 간격
+        }, tok);
+      });
+    }, tok);
+  };
+  const eatStart = () => {   // 밥그릇 앞에서 앉아 먹음
+    cat.src = eatImg;
+    cat.style.transform = `translate3d(${stopX}px, ${catY}px, 0)`;
+    eatSound();
+    sceneWait(1000 + Math.random() * 1000, () => {   // 가득 → 반
+      bowl.src = SCENE_BOWL.half; stage = 1;
+      sceneWait(1000 + Math.random() * 1000, () => {   // 반 → 빔
+        bowl.src = SCENE_BOWL.empty; stage = 2;
+        leave();
+      }, tok);
+    }, tok);
+  };
+  const enterAndEat = () => {   // 밥그릇 반대쪽 화면 밖에서 들어와 밥그릇 앞까지 달려감
+    cat.style.transform = `translate3d(${enterX}px, ${catY}px, 0)`;
+    sceneRun(cat, enterFrames, enterX, stopX, catY, catY, tok, eatStart);
+  };
+  const exitThen = (next) => {   // 하던 방향으로 화면 밖까지 간 뒤 next
+    const x1 = cur.dir < 0 ? leftOff : rightOff;
+    sceneRun(cat, cur.frames, cur.x, x1, cur.y, cur.y, tok, next);
+  };
+  if (!cur) {
+    sceneWait(500, enterAndEat, tok);   // 밥그릇이 나타난 뒤 고양이가 달려옴
+  } else if (cur.sit) {
+    sceneRun(cat, stopX >= cur.x ? CAT_IMG.leftRight : CAT_IMG.rightLeft, cur.x, stopX, cur.y, catY, tok, eatStart);   // 일어나서 밥그릇 쪽으로 달려가 먹기
+  } else if (!fallback) {
+    sceneRun(cat, cur.frames, cur.x, stopX, cur.y, catY, tok, eatStart);   // 그대로 달려가서 밥그릇 앞에서 먹기
+  } else {
+    exitThen(enterAndEat);   // 하던 길로 나간 뒤 밥그릇 반대쪽에서 다시 들어옴
+  }
+}
+function cancelCatScene() {
+  if (!sceneActive) return;
+  sceneToken++;   // 이전 장면의 남은 콜백은 실행되지 않음
+  sceneTimers.forEach((t) => clearTimeout(t)); sceneTimers = [];
+  cancelAnimationFrame(sceneRaf); sceneRaf = 0;
+  sceneEls.forEach((e) => e.remove()); sceneEls = [];
+  sceneActive = false;
+  scheduleRunner(CAT_GAP);
+}
+$("btn-cat-scene").onclick = startCatScene;
 
 /* 경로를 따라 출발지 → 목적지로 달리는 자동차: 상황마다 다른 그림 (크기·움직임은 같음) */
 const CAR_IMG = {
@@ -1247,17 +1793,54 @@ function bearing(a, b) {
   const x = Math.cos(a[1] * r) * Math.sin(b[1] * r) - Math.sin(a[1] * r) * Math.cos(b[1] * r) * Math.cos((b[0] - a[0]) * r);
   return Math.atan2(y, x) / r;
 }
+// 출발 디테일 1: 진행 반대쪽으로 5px 살짝 뒤로 갔다가 (0.2초) 제자리에서 출발
+function backNudge(bx, by, done) {   // (bx, by): 자동차 뒤쪽 방향 (화면 단위 벡터)
+  const amt = 5, t0 = performance.now(), dur = 200;
+  const tick = () => {
+    if (!car) return;   // 그 사이 경로가 지워짐
+    const k = Math.min(1, (performance.now() - t0) / dur);
+    const off = k < 0.5 ? k / 0.5 : 1 - (k - 0.5) / 0.5;   // 0 → 1 → 0
+    car.setOffset([bx * amt * off, by * amt * off]);
+    if (k < 1) requestAnimationFrame(tick); else { car.setOffset([0, 0]); done(); }
+  };
+  requestAnimationFrame(tick);
+}
+// 출발 디테일 2: 자동차 뒤쪽에서 픽셀 배기 연기 3개가 조금씩 시간차로 퐁퐁 (0.6초 동안 커지며 흐려짐)
+// 배기 연기 n개를 자동차 뒤쪽(bx, by 방향 약 14px)에서 냄. gap초 간격으로 퐁퐁
+function emitPuffs(p, bx, by, n, gap) {
+  const ox = p.x + bx * 14, oy = p.y + by * 14;   // 배기구 위치
+  for (let i = 0; i < n; i++) {
+    const puff = document.createElement("div");
+    puff.className = "exhaust-puff";
+    puff.style.left = `${ox + (Math.random() * 6 - 3)}px`;
+    puff.style.top = `${oy + (Math.random() * 6 - 3)}px`;
+    puff.style.animationDelay = `${i * gap}s`;
+    $("mapview").appendChild(puff);
+    setTimeout(() => puff.remove(), 900 + i * gap * 1000);
+  }
+}
+// 뒤쪽 방향 (화면 기준, 진행 방향의 반대)
+function backDir(a, b) {
+  const p0 = map.project(a), p1 = map.project(b);
+  const dx = p1.x - p0.x, dy = p1.y - p0.y, L = Math.hypot(dx, dy) || 1;
+  return [-dx / L, -dy / L];
+}
+// 출발할 때: 연기 3개가 0.08초 간격으로 퐁퐁
+function exhaustPuffs(coords) {
+  const [bx, by] = backDir(coords[0], coords[1] || coords[0]);
+  emitPuffs(map.project(coords[0]), bx, by, 3, 0.08);
+  return [bx, by];
+}
 function drive(coords) {
   if (car) car.remove();
   cancelAnimationFrame(drive.raf);
-  playCarStart();   // 자동차가 움직이기 시작하는 순간: 001 한 번 → 끝나면 002 반복
   const el = document.createElement("img");
   el.src = CAR_IMG[situation] || CAR_IMG.sick; el.className = "car"; el.alt = "";   // 상황마다 다른 자동차 그림 (색 필터 없음)
   car = new maplibregl.Marker({ element: el, rotationAlignment: "map", pitchAlignment: "map" }).setLngLat(coords[0]).addTo(map);
   const seg = []; let total = 0;
   for (let i = 1; i < coords.length; i++) { const d = distance(coords[i - 1], coords[i]); seg.push(d); total += d; }
   const dur = Math.min(12000, Math.max(5000, total * 1.5));   // 거리에 따라 5~12초
-  let t0 = 0;
+  let t0 = 0, puffT = 0;   // puffT: 마지막 배기 연기가 나온 시각
   const step = (now) => {
     const k = Math.min(1, (now - t0) / dur);
     let want = k * total, i = 0;
@@ -1265,15 +1848,37 @@ function drive(coords) {
     const a = coords[i], b = coords[i + 1] || a, f = seg[i] ? want / seg[i] : 0;
     car.setLngLat([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
     if (seg[i]) car.setRotation(bearing(a, b));          // 그림의 앞이 위쪽(북)이라 진행 방향으로 돌림
-    if (k < 1) drive.raf = requestAnimationFrame(step); else stopCarSound(0.3);   // 도착: 두 소리 멈춤
+    if (k < 1) {
+      // 달리는 동안: 0.3~0.4초마다 뒤쪽에서 연기 하나
+      if (seg[i] && performance.now() - puffT >= 300 + Math.random() * 100) {
+        puffT = performance.now();
+        const [bx, by] = backDir(a, b);
+        emitPuffs(map.project(car.getLngLat()), bx, by, 1, 0);
+      }
+      drive.raf = requestAnimationFrame(step);
+    }
+    else { stopCarSound(0.3); hideRouteMsg(); driving = false; scheduleRunner(CAT_GAP); }   // 도착: 두 소리 멈춤, 경로 문구 지움, 고양이 다시 10초 간격
   };
-  // 출발: 주행 애니메이션 + 자동차 소리(002 반복) + 배경음 낮춤 (소리 꺼짐이면 배경음은 그대로)
-  t0 = performance.now();
-  drive.raf = requestAnimationFrame(step);
-  beginDriving();
+  // 출발점에서 001이 나오는 동안 자동차는 멈춰 있다가, 002가 시작되는 순간 출발 (소리 꺼짐이면 1초 뒤)
+  playCarStart(() => {   // 002 시작 = 출발: 뒤로 살짝 → 배기 연기 → 경로 따라 출발
+    driving = true;   // 자동차가 움직이는 동안 새로 나오지 않음 (지나가던 고양이는 하던 길을 끝까지 감)
+    const [bx, by] = exhaustPuffs(coords);
+    backNudge(bx, by, () => { t0 = performance.now(); puffT = t0; drive.raf = requestAnimationFrame(step); });
+  });
 }
+// 사이트 안의 가상 시계 (화면에 표시하지 않음): 페이지가 로드된 순간 = 03:00:00, 실제 시간과 같은 속도
+// 탭을 바꿔도 리셋되지 않고, 새로고침하면 다시 03:00부터
+const SIM_T0 = Date.now();
+function simClockMin() { return 180 + (Date.now() - SIM_T0) / 60000; }   // 분 단위 (03:00 = 180)
+function simHHMM(min) {
+  const m = Math.floor(min) % 1440;   // 24시간 안의 분
+  return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+}
+let routeMsg = "";   // 지금 보이는 경로 문구 (도착하면 지움)
+function hideRouteMsg() { if (routeMsg) { routeMsg = ""; $("toast").hidden = true; } }
 async function routeTo() {
   if (!selected) return;
+  const clickMin = simClockMin();              // "경로 보기"를 누른 순간의 가상 시각
   closeCard();                                 // 카드를 닫고 지도와 경로만 보이게
   if (!myPos) { try { await locate(); } catch { stopCarSound(0.3); return; } }
   toast("경로를 찾는 중…", 10000);
@@ -1284,7 +1889,9 @@ async function routeTo() {
     map.getSource("route").setData(fc([{ type: "Feature", geometry: r.geometry, properties: {} }]));
     const b = new maplibregl.LngLatBounds(); r.geometry.coordinates.forEach((c) => b.extend(c));
     map.fitBounds(b, { padding: 100 });
-    toast(`차로 약 ${Math.max(1, Math.round(r.duration / 60))}분 · ${fmt(r.distance)}`, 6000);
+    const mins = Math.max(1, Math.round(r.duration / 60));
+    routeMsg = `${mins}분 · ${simHHMM(clickMin + r.duration / 60)} 도착 예정`;
+    toast(routeMsg, Infinity);   // 도착할 때까지 계속 보임
     drive(r.geometry.coordinates);
   } catch { stopCarSound(0.3); toast("경로를 불러오지 못했어요. 카카오지도를 이용해 주세요", 5000); }
 }
@@ -1293,6 +1900,7 @@ async function routeTo() {
 const receiptSound = new Audio("assets/receipt.mp3");
 receiptSound.preload = "auto";
 function chooseHere() {
+  catRetired = true; dismissRunner(); clearTimeout(runnerTimer);   // 목적지 확정: 이후 고양이는 다시 안 나옴
   // 영수증으로 넘어가면 배경음과 깜빡이는 0.5초 동안 줄어들어 멈추고, 영수증 출력 소리만 남음
   setAmbient([], 0.5); stopCarSound(0.5);
   printReceipt(selected);
@@ -1320,13 +1928,14 @@ function printReceipt(place) {
     : row("도착한 곳", "찾지 못함");
   $("final").innerHTML = `
     <div class="r-head">생존 영수증</div>
+    <div class="r-sub">발급자 · 지붕 위 고양이</div>
     <div class="r-rule"></div>
     ${row("깨어 있던 이유", why)}
     ${placeRows}
     ${row("잠든 서울*", asleep + "%")}
     <div class="r-small">* 서울 상가 ${meta.total_stores.toLocaleString()}곳 중 새벽 3시에 열려 있다고 분류한 ${awake.toLocaleString()}곳을 뺀 비율 (추정)</div>
     <div class="r-rule"></div>
-    <div class="r-closing">이 종이는 새벽 03:00,<br>서울에서 당신이 깨어 있었다는<br>증명서입니다.</div>
+    <div class="r-closing-wrap"><div class="r-closing">오늘 새벽 03:00, 지붕 위에서<br>아직 안 자는 너를 봤다.<br>조심히 다녀와.</div><img class="r-paw" src="assets/paper/paw_stamp_black.svg" alt=""></div>
     <div class="qr" id="qr"></div>`;
   // QR: 스캔하면 카카오맵에서 이 장소가 열림
   if (place) {
@@ -1411,7 +2020,7 @@ function setLive(on) {
 async function refreshLive() {
   if (!map.getLayer("places")) return;
   const req = ++liveReq;
-  if (!["sick", "hungry"].includes(situation) || map.getZoom() < LIVE_ZOOM || closingTimer && visible.some((f) => closesAt3(f) && !f._closed)) {
+  if (!["sick", "hungry"].includes(situation) || map.getZoom() < LIVE_ZOOM || closingActive || closingTimer && visible.some((f) => closesAt3(f) && !f._closed)) {
     setLive(false); return;
   }
   let ps;
